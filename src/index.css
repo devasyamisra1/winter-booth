@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+@theme {
+  --color-plum: #19131c;
+  --color-plum-soft: #261c2b;
+  --color-cream: #fbf6ee;
+  --color-coral: #ff5d73;
+  --color-frost: #6ce5e8;
+
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+
+  --animate-flash: flash 0.7s ease-out forwards;
+  --animate-strip-in: strip-in 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-guide-march: guide-march 1.2s linear infinite;
+  --animate-guide-pulse: guide-pulse 2.4s ease-in-out infinite;
+  --animate-fade-up: fade-up 0.6s ease-out both;
+
+  /* Camera flash: instant white-cream burst, then fade */
+  @keyframes flash {
+    0%   { opacity: 0; }
+    8%   { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* Photo strip slides in from the right with a slight tilt */
+  @keyframes strip-in {
+    0%   { transform: translateX(120%) rotate(6deg); opacity: 0; }
+    70%  { transform: translateX(-2%) rotate(-1deg); opacity: 1; }
+    100% { transform: translateX(0) rotate(0deg); opacity: 1; }
+  }
+
+  /* Dotted pose guide: dashes "march" along the outline */
+  @keyframes guide-march {
+    to { stroke-dashoffset: -24; }
+  }
+
+  @keyframes guide-pulse {
+    0%, 100% { opacity: 0.55; transform: scale(1); }
+    50%      { opacity: 1;    transform: scale(1.02); }
+  }
+
+  @keyframes fade-up {
+    from { opacity: 0; transform: translateY(14px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--color-cream);
+  background:
+    radial-gradient(900px 500px at 15% -10%, rgb(255 93 115 / 0.18), transparent 60%),
+    radial-gradient(800px 500px at 100% 10%, rgb(108 229 232 / 0.14), transparent 60%),
+    var(--color-plum);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Full-screen flash overlay: toggle the .is-flashing class from React */
+.flash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  background: var(--color-cream);
+  opacity: 0;
+}
+.flash-overlay.is-flashing {
+  animation: var(--animate-flash);
+}
+
+/* Photo strip: cream paper with a soft shadow */
+.photo-strip {
+  background: var(--color-cream);
+  color: var(--color-plum);
+  border-radius: 10px;
+  padding: 14px 14px 28px;
+  box-shadow:
+    0 20px 40px -12px rgb(0 0 0 / 0.55),
+    0 0 0 1px rgb(255 255 255 / 0.04);
+}
+.photo-strip.is-new {
+  animation: var(--animate-strip-in);
+}
+
+/* Dotted pose guide: apply to an <svg> and its <path>/<ellipse>/<rect> */
+/* Dotted pose guide */
+/* Dotted pose guide */
+@keyframes dots-march { to { stroke-dashoffset: -11; } }
+
+.pose-guide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  filter: drop-shadow(0 0 4px rgb(108 229 232 / 0.7));
+}
+.pose-guide :is(path, ellipse, line, circle) {
+  fill: none;
+  stroke: var(--color-frost);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 0.01 11;
+  vector-effect: non-scaling-stroke;
+  animation: dots-march 1s linear infinite;
+}
+.pose-guide.is-coral { filter: drop-shadow(0 0 4px rgb(255 93 115 / 0.7)); }
+.pose-guide.is-coral :is(path, ellipse, line, circle) { stroke: var(--color-coral); }
+
+/* Glowing coral shutter button */
+.shutter-btn {
+  background: var(--color-coral);
+  color: var(--color-cream);
+  border-radius: 9999px;
+  box-shadow: 0 0 0 6px rgb(255 93 115 / 0.25), 0 10px 30px -8px var(--color-coral);
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+}
+.shutter-btn:hover  { transform: scale(1.05); }
+.shutter-btn:active { transform: scale(0.94); }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
