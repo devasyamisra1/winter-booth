@@ -43,11 +43,10 @@ export async function createHalf(payload) {
       saveLocal(data); // best-effort local copy
       return { data, cloud: true };
     }
-    if (error.code === "23505") continue; // ID already taken, try another
+        if (error.code === "23505") continue; // ID already taken, try another
 
     console.error(error);
-    if (!saveLocal(data)) throw new Error("Couldn't save online or locally");
-    return { data, cloud: false };
+    throw new Error(`Cloud save failed: ${error.message}`);
   }
   throw new Error("Couldn't find a free Strip ID");
 }

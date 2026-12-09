@@ -293,7 +293,7 @@ export default function Booth({ side = "left" }) {
       }
     } catch (err) {
       console.error(err);
-      setNotice("Something went wrong while rendering. Check the console.");
+      setNotice(err?.message || "Something went wrong while rendering. Check the console.");
     } finally {
       setBusy(false);
     }
