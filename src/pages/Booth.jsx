@@ -22,6 +22,7 @@ import {
   timeLeft,
 } from "../utils/vaultStorage.js";
 import { syncWaiting } from "../utils/vaultSync.js";
+import { track } from "../utils/analytics.js";
 
 const FILTERS = {
   none: { label: "Original", css: "none" },
@@ -43,6 +44,17 @@ const CHIP = {
   ok: "border-frost bg-frost/10 text-frost",
   error: "border-coral bg-coral/10 text-coral",
 };
+
+function camMessage(err) {
+  const n = err?.name || "";
+  if (n === "NotAllowedError" || n === "SecurityError" || n === "PermissionDeniedError")
+    return "Camera access is blocked. Allow it in your browser's site settings, or add photos from your device.";
+  if (n === "NotFoundError" || n === "DevicesNotFoundError" || n === "OverconstrainedError")
+    return "No camera was found on this device.";
+  if (n === "NotReadableError" || n === "AbortError")
+    return "Your camera is busy in another app. Close it and retry, or add photos from your device.";
+  return "The camera couldn't start.";
+}
 
 // Crop (cover) or letterbox (contain) any image/video into one 4:5 cell.
 function cropToCell(source, sw, sh, mirror, fit = "cover") {
@@ -88,10 +100,33 @@ function PoseTip({ pose, side }) {
   );
 }
 
+function ShotBadge({ filled, total }) {
+  const done = filled >= total;
+  return (
+    <span
+      role="status"
+      className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold ${
+        done ? "bg-frost text-plum" : "border border-cream/25 bg-plum text-cream"
+      }`}
+    >
+      <span className="flex gap-1" aria-hidden="true">
+        {Array.from({ length: total }, (_, i) => (
+          <span
+            key={i}
+            className={`h-2 w-2 rounded-full ${i < filled ? (done ? "bg-plum" : "bg-frost") : "bg-cream/25"}`}
+          />
+        ))}
+      </span>
+      {filled}/{total} shots ready{done ? " ✓" : ""}
+    </span>
+  );
+}
+
 export default function Booth({ side = "left" }) {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const urlId = normalizeId(params.get("id") || params.get("join") || "");
   const tag = side === "left" ? "P1" : "P2";
+  const who = side === "left" ? "partner1" : "partner2";
 
   const [step, setStep] = useState(1);
   const [shootTab, setShootTab] = useState("shoot");
@@ -112,7 +147,9 @@ export default function Booth({ side = "left" }) {
   const [selected, setSelected] = useState(null);
   const [count, setCount] = useState(null);
   const [flash, setFlash] = useState(false);
+  const [camState, setCamState] = useState("loading"); // loading | slow | ready | error
   const [camError, setCamError] = useState("");
+  const [camTry, setCamTry] = useState(0);
   const [partner, setPartner] = useState(null);
   const [stripId, setStripId] = useState(side === "right" ? urlId : "");
   const [idInput, setIdInput] = useState(side === "right" ? urlId : "");
@@ -144,6 +181,7 @@ export default function Booth({ side = "left" }) {
     height: `${(L.cellH / g.bh) * 100}%`,
   });
   const canShare = typeof navigator !== "undefined" && !!navigator.share;
+  const started = filled > 0 || !!saved || !!result;
 
   const say = (msg, kind = "info") => setToast({ id: Date.now() + Math.random(), msg, kind });
   const setLoad = (status, text) => setLoadState({ status, text });
@@ -165,15 +203,26 @@ export default function Booth({ side = "left" }) {
     setActive((a) => Math.min(a, f - 1));
   };
 
-  // Camera runs only while shooting
+  // Camera runs only while shooting. Every failure ends in a visible message + upload option.
   useEffect(() => {
     if (mode !== "camera" || step !== 1) return;
     let stream;
     let cancelled = false;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCamError("Camera not available in this browser. Use Upload.");
+    setCamState("loading");
+    setCamError("");
+
+    if (!window.isSecureContext) {
+      setCamState("error");
+      setCamError("The camera needs a secure (https) connection. Add photos from your device instead.");
       return;
     }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCamState("error");
+      setCamError("This browser can't open the camera. Add photos from your device instead.");
+      return;
+    }
+
+    const slow = setTimeout(() => setCamState((s) => (s === "loading" ? "slow" : s)), 7000);
     navigator.mediaDevices
       .getUserMedia({
         video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 1280 } },
@@ -182,15 +231,24 @@ export default function Booth({ side = "left" }) {
       .then((s) => {
         if (cancelled) return s.getTracks().forEach((t) => t.stop());
         stream = s;
-        if (videoRef.current) videoRef.current.srcObject = s;
-        setCamError("");
+        const v = videoRef.current;
+        if (v) {
+          v.srcObject = s;
+          v.play?.().catch(() => {});
+        }
       })
-      .catch(() => setCamError("Camera blocked. Allow access in your browser, or use Upload."));
+      .catch((err) => {
+        if (cancelled) return;
+        setCamState("error");
+        setCamError(camMessage(err));
+      });
+
     return () => {
       cancelled = true;
+      clearTimeout(slow);
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [mode, facing, step]);
+  }, [mode, facing, step, camTry]);
 
   useEffect(() => () => clearInterval(timerRef.current), []);
 
@@ -204,7 +262,7 @@ export default function Booth({ side = "left" }) {
     [result]
   );
 
-  const adoptPartner = (data) => {
+  const adoptPartner = (data, source = "typed") => {
     if (data.v !== 2) {
       setLoad("error", "That half is from an older version");
       say("That half was saved by an older version. Ask Partner 1 to save again.", "error");
@@ -218,6 +276,7 @@ export default function Booth({ side = "left" }) {
     setResult(null);
     setLoad("ok", `Loaded ${data.id} · ${data.frames} frames`);
     say(`Loaded Partner 1's half (${data.id})`, "ok");
+    track("partner2_strip_loaded", { frames: data.frames, source });
   };
 
   const clearPartner = () => {
@@ -239,7 +298,7 @@ export default function Booth({ side = "left" }) {
     fetchHalf(stripId)
       .then(({ status, data }) => {
         if (cancelled) return;
-        if (status === "waiting" && data) return adoptPartner(data);
+        if (status === "waiting" && data) return adoptPartner(data, urlId && urlId === stripId ? "link" : "typed");
         clearPartner();
         const msg =
           status === "expired"
@@ -260,7 +319,7 @@ export default function Booth({ side = "left" }) {
     };
   }, [side, stripId, tries]);
 
-  // Live canvas preview (my stickers are shown by the draggable overlay)
+  // Live canvas preview (renders the active pattern; my stickers are shown by the draggable overlay)
   useEffect(() => {
     const mine = ++token.current;
     const t = setTimeout(async () => {
@@ -317,7 +376,7 @@ export default function Booth({ side = "left" }) {
     setLoad("loading", `Reading ${f.name}…`);
     try {
       const data = await readHalfFile(f);
-      adoptPartner(data);
+      adoptPartner(data, "file");
       setStripId(data.id);
       setIdInput(data.id);
     } catch {
@@ -327,7 +386,7 @@ export default function Booth({ side = "left" }) {
   };
 
   const goStep = (n) => {
-    if (n > 1 && filled < frames) say(`${filled}/${frames} frames shot so far.`);
+    if (n > 1 && filled < frames) say(`${filled}/${frames} shots ready so far.`);
     setStep(n);
     setSelected(null);
   };
@@ -339,6 +398,14 @@ export default function Booth({ side = "left" }) {
     setReviewing(false);
   };
 
+  const switchToUpload = () => {
+    setMode("upload");
+    setReviewing(false);
+    fileRef.current?.click();
+  };
+
+  const retryCamera = () => setCamTry((t) => t + 1);
+
   // Next empty slot after idx, else any empty slot, else review the finished strip
   const goNext = (idx, arr) => {
     const list = arr.slice(0, frames);
@@ -349,7 +416,7 @@ export default function Booth({ side = "left" }) {
       setReviewing(false);
     } else {
       setReviewing(true);
-      say("All frames shot. Tap Next to style your strip.", "ok");
+      say("All shots ready. Tap Next to style your strip.", "ok");
     }
   };
 
@@ -364,12 +431,13 @@ export default function Booth({ side = "left" }) {
     setTimeout(() => setFlash(false), 700);
     setTimeout(() => setShotFlash(null), 600);
     say(`${tag} #${idx + 1} locked in`, "ok");
+    track("photo_snapped", { slot: idx + 1, frames, partner: who });
     goNext(idx, arr);
   };
   snapRef.current = snap;
 
   const startCountdown = () => {
-    if (count !== null || camError) return;
+    if (count !== null || camState !== "ready") return;
     setReviewing(false);
     const idx = active;
     let n = 3;
@@ -407,6 +475,7 @@ export default function Booth({ side = "left" }) {
     setShotFlash(active);
     setTimeout(() => setShotFlash(null), 600);
     say(`${ok} photo${ok > 1 ? "s" : ""} added`, "ok");
+    track("photo_uploaded", { count: ok, frames, partner: who });
     goNext(i - 1, arr);
   };
 
@@ -424,8 +493,10 @@ export default function Booth({ side = "left" }) {
     setSelected(id);
   };
 
-  const copy = async (text, label) =>
-    say((await copyText(text)) ? `${label} copied` : "Couldn't copy. Select and copy manually.", (await 0, "ok"));
+  const copy = async (text, label) => {
+    const ok = await copyText(text);
+    say(ok ? `${label} copied` : "Couldn't copy. Select and copy manually.", ok ? "ok" : "error");
+  };
 
   const shareLink = async (id) => {
     try {
@@ -433,6 +504,34 @@ export default function Booth({ side = "left" }) {
     } catch {
       /* cancelled */
     }
+  };
+
+  // Start a fresh run (keeps your style on Partner 1; Partner 2 loads a new Strip ID)
+  const resetAll = () => {
+    const unsaved = filled > 0 && !saved && !result;
+    if (unsaved && !window.confirm("Start a new strip? This clears your current photos.")) return;
+    clearInterval(timerRef.current);
+    setCount(null);
+    setShots([null, null, null, null]);
+    setActive(0);
+    setStickers([]);
+    setSelected(null);
+    setResult(null);
+    setSaved(null);
+    setP1Done(false);
+    setReviewing(false);
+    setShootTab("shoot");
+    setStep(1);
+    setStripId("");
+    if (side === "right") {
+      clearPartner();
+      setIdInput("");
+      setLoad("idle", "");
+      setDesign(designFromTheme("classic-cream", 3));
+      setParams({}, { replace: true });
+    }
+    track("strip_reset", { partner: who });
+    say("New strip ready. Start shooting!", "ok");
   };
 
   const finish = async () => {
@@ -470,6 +569,7 @@ export default function Booth({ side = "left" }) {
         setStripId(data.id);
         setSaved(data);
         setP1Done(false);
+        track("partner1_strip_created", { frames, theme: design.themeId, pattern: design.pattern, cloud });
         say(
           cloud
             ? `Saved ${data.id}. Send Partner 2 the link below.${warn}`
@@ -519,6 +619,7 @@ export default function Booth({ side = "left" }) {
           expiresAt: rec?.expiresAt || null,
           cloudState,
         });
+        track("partner2_strip_completed", { frames, theme: design.themeId, pattern: design.pattern, sync: cloudState });
         say(cloudState === "shared" ? "Strip saved for both of you." : "Strip ready.", "ok");
       }
     } catch (err) {
@@ -534,6 +635,7 @@ export default function Booth({ side = "left" }) {
     if (navigator.canShare?.({ files: [file] })) {
       try {
         await navigator.share({ files: [file], title: "Our winter strip" });
+        track("story_exported", { source: "booth", method: "share" });
       } catch {
         /* cancelled */
       }
@@ -552,8 +654,10 @@ export default function Booth({ side = "left" }) {
     toolarge: "Too large to sync to Partner 1. Saved here. Send them the downloads.",
   };
 
+  const camProblem = mode === "camera" && step === 1 && camState !== "ready";
+
   return (
-    <main className={`mx-auto min-h-dvh max-w-7xl px-4 pt-6 sm:px-6 ${step === 3 ? "pb-12" : "pb-32"}`}>
+    <main className="mx-auto min-h-dvh max-w-7xl px-4 pb-8 pt-6 sm:px-6">
       <div className={`flash-overlay ${flash ? "is-flashing" : ""}`} />
 
       {toast && (
@@ -629,7 +733,7 @@ export default function Booth({ side = "left" }) {
       </header>
 
       {/* Step bar */}
-      <ol aria-label="Steps" className="mb-5 flex gap-2 overflow-x-auto pb-1">
+      <ol aria-label="Steps" className="mb-5 flex items-center gap-2 overflow-x-auto pb-1">
         {STEPS.map(([n, label]) => (
           <li key={n}>
             <button
@@ -651,16 +755,24 @@ export default function Booth({ side = "left" }) {
             </button>
           </li>
         ))}
+        {started && (
+          <li className="ml-auto">
+            <Pill onClick={resetAll}>↺ New strip</Pill>
+          </li>
+        )}
       </ol>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
         {/* Live strip: camera feed sits inside the active slot */}
         <section>
+          <div className="mb-2 flex justify-center">
+            <ShotBadge filled={filled} total={frames} />
+          </div>
           <div
             className="relative mx-auto overflow-hidden rounded-xl shadow-2xl"
             style={{
               aspectRatio: `${g.W} / ${g.H}`,
-              width: `min(100%, 26rem, max(16rem, calc((100dvh - 9rem) * ${g.W / g.H})))`,
+              width: `min(100%, 26rem, max(16rem, calc((100dvh - 12rem) * ${g.W / g.H})))`,
             }}
             onPointerDown={() => setSelected(null)}
           >
@@ -698,11 +810,55 @@ export default function Booth({ side = "left" }) {
                     autoPlay
                     playsInline
                     muted
+                    onPlaying={() => setCamState("ready")}
+                    onLoadedData={() => setCamState("ready")}
                     className={`h-full w-full ${fit === "cover" ? "object-cover" : "object-contain"} ${
                       mirror ? "-scale-x-100" : ""
                     }`}
                     style={{ filter: css }}
                   />
+                </div>
+              )}
+
+              {/* Friendly camera fallback, always with a one-tap upload */}
+              {camProblem && (
+                <div
+                  className="absolute inset-x-0 z-20 flex flex-col items-center justify-center gap-1.5 bg-plum/95 p-2 text-center transition-[top] duration-300"
+                  style={slotStyle(active)}
+                >
+                  <span className="text-2xl" aria-hidden="true">{camState === "error" ? "📷" : "⏳"}</span>
+                  <p className="text-[11px] leading-snug text-cream/90">
+                    {camState === "loading"
+                      ? "Starting camera… tap Allow if asked."
+                      : camState === "slow"
+                      ? "Camera is taking a while."
+                      : camError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={switchToUpload}
+                    className="min-h-11 rounded-full bg-coral px-3 text-[11px] font-bold leading-tight text-plum"
+                  >
+                    Upload Photos Instead
+                  </button>
+                  {camState !== "loading" && (
+                    <button type="button" onClick={retryCamera} className="text-[11px] font-bold text-frost underline">
+                      Try camera again
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {step === 1 && mode === "upload" && !shots[active] && (
+                <div
+                  className="pointer-events-none absolute inset-x-0 z-10 grid place-items-center bg-plum/70 p-2 text-center text-[11px] font-bold text-cream transition-[top] duration-300"
+                  style={slotStyle(active)}
+                >
+                  <span>
+                    Tap to add a photo
+                    <br />
+                    {tag} #{active + 1}
+                  </span>
                 </div>
               )}
 
@@ -732,7 +888,7 @@ export default function Booth({ side = "left" }) {
             </div>
           </div>
           <p className="mt-2 text-center text-xs text-cream/50">
-            {frames} frames · tap any slot to retake · {filled}/{frames} shot
+            {frames} frames · tap any slot to retake · pattern shows live
           </p>
         </section>
 
@@ -752,6 +908,19 @@ export default function Booth({ side = "left" }) {
 
               {shootTab === "shoot" && (
                 <div className="space-y-5">
+                  {mode === "camera" && (camState === "error" || camState === "slow") && (
+                    <div className="rounded-2xl border border-coral/40 bg-coral/10 p-4 text-sm">
+                      <p className="font-bold text-coral">
+                        {camState === "slow" ? "The camera is taking a while to start." : camError}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Pill active onClick={switchToUpload}>Upload Photos Instead</Pill>
+                        <Pill onClick={retryCamera}>Try camera again</Pill>
+                      </div>
+                      <p className="mt-2 text-xs text-cream/60">On phones, the photo picker also offers “Take Photo”.</p>
+                    </div>
+                  )}
+
                   <div>
                     <Label>Source</Label>
                     <div className="flex flex-wrap gap-2">
@@ -773,9 +942,6 @@ export default function Booth({ side = "left" }) {
                       )}
                       <Pill onClick={clearSlot}>Clear {tag} #{active + 1}</Pill>
                     </div>
-                    {camError && mode === "camera" && (
-                      <p className="mt-3 rounded-xl bg-coral/10 p-3 text-sm text-coral">{camError}</p>
-                    )}
                   </div>
 
                   <div>
@@ -804,12 +970,13 @@ export default function Booth({ side = "left" }) {
 
                   <div>
                     <Label>Slots</Label>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {Array.from({ length: frames }, (_, i) => (
                         <Pill key={i} active={i === active} onClick={() => selectSlot(i)}>
                           {shots[i] ? "✓ " : ""}{tag} #{i + 1}
                         </Pill>
                       ))}
+                      <ShotBadge filled={filled} total={frames} />
                     </div>
                   </div>
 
@@ -824,7 +991,15 @@ export default function Booth({ side = "left" }) {
                       {guideOn ? "Guides on" : "Guides off"}
                     </Pill>
                     {POSE_LIST.map(([key, label]) => (
-                      <Pill key={key} active={guideOn && pose === key} onClick={() => { setPose(key); setGuideOn(true); }}>
+                      <Pill
+                        key={key}
+                        active={guideOn && pose === key}
+                        onClick={() => {
+                          setPose(key);
+                          setGuideOn(true);
+                          track("pose_guide_selected", { pose: key });
+                        }}
+                      >
                         {label}
                       </Pill>
                     ))}
@@ -840,7 +1015,7 @@ export default function Booth({ side = "left" }) {
           {step === 2 && (
             <div>
               <div role="tablist" aria-label="Style controls" className="mb-5 flex flex-wrap gap-2">
-                {[["design", "Design"], ["filter", "Filter"], ["stickers", "Stickers"]].map(([k, label]) => (
+                {[["design", "Design & patterns"], ["filter", "Filter"], ["stickers", "Stickers"]].map(([k, label]) => (
                   <Pill key={k} role="tab" aria-selected={styleTab === k} active={styleTab === k} onClick={() => setStyleTab(k)}>
                     {label}
                   </Pill>
@@ -888,7 +1063,9 @@ export default function Booth({ side = "left" }) {
               <div>
                 <Label>Ready to finish?</Label>
                 <ul className="space-y-1.5 text-sm text-cream/80">
-                  <li>{filled === frames ? "✓" : "○"} {filled}/{frames} frames shot</li>
+                  <li className="flex items-center gap-2">
+                    {filled === frames ? "✓" : "○"} <ShotBadge filled={filled} total={frames} />
+                  </li>
                   {side === "right" && <li>{partner ? "✓" : "○"} Partner 1's half {partner ? partner.id : "not loaded"}</li>}
                   <li>✓ Theme: {getTheme(design.themeId).name}</li>
                 </ul>
@@ -936,14 +1113,30 @@ export default function Booth({ side = "left" }) {
                         <Label>Strip</Label>
                         <img src={result.stripUrl} alt="Combined strip" className="max-h-[420px] rounded-xl shadow-2xl" />
                         <div className="mt-3">
-                          <Pill active onClick={() => downloadBlob(result.stripBlob, `strip-${stripId}.png`)}>Download strip</Pill>
+                          <Pill
+                            active
+                            onClick={() => {
+                              downloadBlob(result.stripBlob, `strip-${stripId}.png`);
+                              track("strip_exported", { source: "booth" });
+                            }}
+                          >
+                            Download strip
+                          </Pill>
                         </div>
                       </div>
                       <div>
                         <Label>Story · 9:16</Label>
                         <img src={result.storyUrl} alt="Story" className="w-40 rounded-xl shadow-2xl" />
                         <div className="mt-3 flex flex-wrap gap-2">
-                          <Pill active onClick={() => downloadBlob(result.storyBlob, `story-${stripId}.png`)}>Download</Pill>
+                          <Pill
+                            active
+                            onClick={() => {
+                              downloadBlob(result.storyBlob, `story-${stripId}.png`);
+                              track("story_exported", { source: "booth", method: "download" });
+                            }}
+                          >
+                            Download
+                          </Pill>
                           <Pill onClick={shareStory}>Share</Pill>
                         </div>
                       </div>
@@ -958,6 +1151,20 @@ export default function Booth({ side = "left" }) {
                         "Not saved to the Vault. Download your files now."
                       )}
                     </p>
+                  </div>
+                )}
+
+                {((side === "left" && saved) || (side === "right" && result)) && (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <button type="button" onClick={resetAll} className="shutter-btn min-h-11 px-6 py-2.5 font-bold">
+                      ↺ Start New Strip
+                    </button>
+                    <Link
+                      to="/vault"
+                      className="inline-flex min-h-11 items-center rounded-full border border-cream/25 px-5 py-2.5 text-sm font-bold text-cream transition hover:bg-cream/10"
+                    >
+                      Open Vault
+                    </Link>
                   </div>
                 )}
               </div>
@@ -976,18 +1183,18 @@ export default function Booth({ side = "left" }) {
             <Pill disabled={step === 1} onClick={() => goStep(step - 1)}>← Back</Pill>
 
             {step === 1 &&
-              (mode === "camera" ? (
+              (mode === "camera" && camState !== "error" ? (
                 <button
                   type="button"
                   onClick={startCountdown}
-                  disabled={count !== null || !!camError}
+                  disabled={count !== null || camState !== "ready"}
                   className="shutter-btn min-h-11 px-6 py-2.5 font-bold disabled:opacity-50"
                 >
-                  ● {shots[active] ? "Retake" : "Snap"} {tag} #{active + 1}
+                  {camState === "ready" ? `● ${shots[active] ? "Retake" : "Snap"} ${tag} #${active + 1}` : "Camera starting…"}
                 </button>
               ) : (
                 <button type="button" onClick={() => fileRef.current?.click()} className="shutter-btn min-h-11 px-6 py-2.5 font-bold">
-                  Choose photo(s)
+                  {mode === "camera" ? "Upload Photos Instead" : "Choose photo(s)"}
                 </button>
               ))}
 

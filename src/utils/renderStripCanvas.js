@@ -116,6 +116,26 @@ function flake(ctx, x, y, r) {
   ctx.restore();
 }
 
+function heart(ctx, x, y, s) {
+  ctx.beginPath();
+  ctx.moveTo(x, y + s * 0.9);
+  ctx.bezierCurveTo(x - s * 1.5, y - s * 0.1, x - s * 0.7, y - s * 1.1, x, y - s * 0.35);
+  ctx.bezierCurveTo(x + s * 0.7, y - s * 1.1, x + s * 1.5, y - s * 0.1, x, y + s * 0.9);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function sparkle(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.quadraticCurveTo(x, y, x, y + r);
+  ctx.quadraticCurveTo(x, y, x - r, y);
+  ctx.quadraticCurveTo(x, y, x, y - r);
+  ctx.closePath();
+  ctx.fill();
+}
+
 function paintPattern(ctx, o) {
   const { kind, W, H, margin, maxY, color, color2 } = o;
   if (!kind || kind === "none") return;
@@ -168,6 +188,74 @@ function paintPattern(ctx, o) {
     for (let y = 30; y < maxY - 10; y += 66, row++)
       for (let x = (row % 2 ? 34 : 0) + 30; x < W; x += 68)
         flake(ctx, x + (rnd() - 0.5) * 10, y + (rnd() - 0.5) * 10, 8 + rnd() * 6);
+  } else if (kind === "diagonal-stripes") {
+    ctx.lineCap = "butt";
+    ctx.globalAlpha *= 0.3;
+    ctx.lineWidth = 12;
+    for (let k = -maxY; k < W + maxY; k += 34) {
+      ctx.beginPath();
+      ctx.moveTo(k, 0);
+      ctx.lineTo(k + maxY, maxY);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = color2;
+    ctx.globalAlpha *= 0.7;
+    ctx.lineWidth = 3;
+    for (let k = -maxY + 17; k < W + maxY; k += 34) {
+      ctx.beginPath();
+      ctx.moveTo(k, 0);
+      ctx.lineTo(k + maxY, maxY);
+      ctx.stroke();
+    }
+  } else if (kind === "hearts-mini") {
+    ctx.globalAlpha *= 0.42;
+    let row = 0;
+    for (let y = 26; y < maxY - 6; y += 40, row++)
+      for (let c = 0, x = (row % 2 ? 20 : 0) + 20; x < W; x += 40, c++) heart(ctx, x, y, 5 + ((row + c) % 3 === 0 ? 2 : 0));
+  } else if (kind === "stars-twinkle") {
+    const rnd = rng(23);
+    ctx.globalAlpha *= 0.5;
+    let row = 0;
+    for (let y = 28; y < maxY - 8; y += 54, row++)
+      for (let x = (row % 2 ? 28 : 0) + 26; x < W; x += 56) {
+        const big = rnd() < 0.25;
+        sparkle(ctx, x + (rnd() - 0.5) * 14, y + (rnd() - 0.5) * 14, big ? 13 : 6 + rnd() * 3);
+      }
+  } else if (kind === "gingham-plaid") {
+    ctx.globalAlpha *= 0.14;
+    for (let x = 0; x < W; x += 48) ctx.fillRect(x, 0, 24, maxY);
+    for (let y = 0; y < maxY; y += 48) ctx.fillRect(0, y, W, 24);
+  } else if (kind === "wave-zig") {
+    ctx.globalAlpha *= 0.4;
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    let row = 0;
+    for (let y = 22; y < maxY - 6; y += 30, row++) {
+      ctx.beginPath();
+      for (let x = -10; x <= W + 10; x += 6) {
+        const yy =
+          row % 2
+            ? y + (Math.abs(((x / 16) % 2) - 1) - 0.5) * 12
+            : y + Math.sin((x / 22) * Math.PI + row) * 6;
+        if (x === -10) ctx.moveTo(x, yy);
+        else ctx.lineTo(x, yy);
+      }
+      ctx.stroke();
+    }
+  } else if (kind === "polaroid-grid") {
+    ctx.globalAlpha *= 0.45;
+    ctx.lineWidth = 2;
+    for (let y = 42; y < maxY; y += 84)
+      for (let x = 42; x < W; x += 84) {
+        ctx.beginPath();
+        ctx.moveTo(x - 7, y);
+        ctx.lineTo(x + 7, y);
+        ctx.moveTo(x, y - 7);
+        ctx.lineTo(x, y + 7);
+        ctx.stroke();
+        ctx.fillRect(x + 40.5, y + 40.5, 3, 3);
+      }
   }
   ctx.restore();
 }
@@ -300,7 +388,7 @@ export async function renderStripCanvas({ design, left, right, id = "", scale = 
   }
 
   // frame lines
-  const ringOk = ["none", "dots", "snowflakes"].includes(design.pattern);
+  const ringOk = ["none", "dots", "snowflakes", "hearts-mini", "stars-twinkle", "gingham-plaid", "wave-zig", "polaroid-grid", "diagonal-stripes"].includes(design.pattern);
   if (ex.frame === "ring" && ringOk) {
     ctx.save();
     ctx.strokeStyle = border;
@@ -494,8 +582,7 @@ export async function renderStory({ strip, design, id = "" }) {
   glow(960, 1700, 1050, th.accent2, 0.28);
 
   ctx.save();
-  ctx.globalAlpha = 0.2;
-  paintPattern(ctx, { kind: design.pattern, W, H, margin: 90, maxY: H, color: border, color2: th.accent2 });
+  ctx.globalAlpha = ["diagonal-stripes", "hearts-mini", "stars-twinkle", "gingham-plaid", "wave-zig", "polaroid-grid"].includes(design.pattern) ? 0.75 : 0.2;  paintPattern(ctx, { kind: design.pattern, W, H, margin: 90, maxY: H, color: border, color2: th.accent2 });
   ctx.restore();
 
   const r = rng(5);

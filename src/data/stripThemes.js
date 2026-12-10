@@ -5,6 +5,12 @@ export const PATTERNS = [
   ["dots", "Dots"],
   ["airmail", "Airmail"],
   ["snowflakes", "Snowflakes"],
+  ["diagonal-stripes", "Candy stripes"],
+  ["hearts-mini", "Mini hearts"],
+  ["stars-twinkle", "Twinkle stars"],
+  ["gingham-plaid", "Gingham"],
+  ["wave-zig", "Wave zig"],
+  ["polaroid-grid", "Film marks"],
 ];
 
 export const SEAMS = [

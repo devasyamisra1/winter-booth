@@ -1,5 +1,6 @@
 import { Routes, Route } from "react-router-dom";
 import Navbar from "./components/Navbar.jsx";
+import Footer from "./components/Footer.jsx";
 import Home from "./pages/Home.jsx";
 import Booth from "./pages/Booth.jsx";
 import Drops from "./pages/Drops.jsx";
@@ -16,6 +17,7 @@ export default function App() {
         <Route path="/vault" element={<Vault />} />
         <Route path="/drops" element={<Drops />} />
       </Routes>
+      <Footer />
     </>
   );
 }

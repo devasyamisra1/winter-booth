@@ -14,6 +14,7 @@ import {
 import { syncWaiting } from "../utils/vaultSync.js";
 import { loadSample } from "../utils/sampleStrip.js";
 import { copyText, partnerLink } from "../utils/stripId.js";
+import { track } from "../utils/analytics.js";
 
 export default function Vault() {
   const [items, setItems] = useState(null);
@@ -92,8 +93,8 @@ export default function Vault() {
   };
 
   return (
-    <main className="mx-auto min-h-dvh max-w-6xl px-4 pb-24 pt-10 sm:px-6">
-      <header className="mb-8 animate-fade-up">
+    <main className="mx-auto min-h-dvh max-w-6xl px-4 pb-16 pt-10 sm:px-6">
+      <header className="mb-6 animate-fade-up">
         <p className="text-xs font-bold uppercase tracking-[0.25em] text-frost">Saved on this device</p>
         <h1 className="font-display text-4xl font-extrabold">
           Strip <span className="text-coral">Vault</span>
@@ -101,8 +102,29 @@ export default function Vault() {
         <p className="mt-2 max-w-xl text-cream/70">
           Strips stay here for 3 days. Completed ones show up for both partners. Download anything you want to keep.
         </p>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Link to="/start" className="shutter-btn inline-flex min-h-11 items-center px-5 py-2 text-sm font-bold">
+            ＋ Start New Strip
+          </Link>
+          <Link
+            to="/complete"
+            className="inline-flex min-h-11 items-center rounded-full border border-cream/25 px-5 py-2 text-sm font-bold text-cream transition hover:bg-cream/10"
+          >
+            Complete a friend's strip
+          </Link>
+        </div>
         {note && <p role="status" className="toast mt-3 inline-block rounded-full bg-frost px-4 py-1.5 text-sm font-bold text-plum">{note}</p>}
       </header>
+
+      <aside className="mb-8 rounded-2xl border border-frost/25 bg-plum-soft p-4 text-sm text-cream/80 animate-fade-up">
+        <p className="font-bold text-frost">🔒 How your strips are stored</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li>Partner 1's half is saved in a shared database so Partner 2 can open it on any device. Anyone with the Strip ID or link can open that half, so only share it with your partner.</li>
+          <li>Finished strips are saved in this browser's Vault. When you're online, a smaller copy is shared so Partner 1 gets it too.</li>
+          <li>Everything auto-expires after 3 days: Vault items are removed and shared copies stop loading. You can also delete anytime.</li>
+          <li>Analytics, if turned on, only counts button actions. Photos and Strip IDs are never sent.</li>
+        </ul>
+      </aside>
 
       {error && <p className="mb-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{error}</p>}
       {items === null && <p className="animate-pulse text-cream/60">Loading…</p>}
@@ -190,8 +212,24 @@ export default function Vault() {
                   <StatusBadge done />
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <Pill active onClick={() => downloadBlob(i.strip, `strip-${i.id}.${extFor(i.strip)}`)}>Strip</Pill>
-                  <Pill active onClick={() => downloadBlob(i.story, `story-${i.id}.${extFor(i.story)}`)}>Story 9:16</Pill>
+                  <Pill
+                    active
+                    onClick={() => {
+                      downloadBlob(i.strip, `strip-${i.id}.${extFor(i.strip)}`);
+                      track("strip_exported", { source: "vault" });
+                    }}
+                  >
+                    Strip
+                  </Pill>
+                  <Pill
+                    active
+                    onClick={() => {
+                      downloadBlob(i.story, `story-${i.id}.${extFor(i.story)}`);
+                      track("story_exported", { source: "vault", method: "download" });
+                    }}
+                  >
+                    Story 9:16
+                  </Pill>
                   <Pill onClick={() => removeCompleted(i.key).then(refresh)}>Delete</Pill>
                 </div>
               </article>

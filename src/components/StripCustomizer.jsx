@@ -1,3 +1,4 @@
+import { track } from "../utils/analytics.js";
 import { THEME_LIST, PATTERNS, SEAMS, getTheme } from "../data/stripThemes.js";
 
 export const Pill = ({ active, ...props }) => (
@@ -90,7 +91,7 @@ export default function StripCustomizer({ design, onChange, lockFrames = false }
           <Label>Pattern overlay</Label>
           <div className="flex flex-wrap gap-2">
             {PATTERNS.map(([key, label]) => (
-              <Pill key={key} active={design.pattern === key} onClick={() => set({ pattern: key })}>
+              <Pill key={key} active={design.pattern === key} onClick={() => { set({ pattern: key }); track("pattern_selected", { pattern: key }); }}>
                 {label}
               </Pill>
             ))}
