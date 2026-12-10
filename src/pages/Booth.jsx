@@ -1,21 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
-import PoseOverlay, { POSE_LIST } from "../components/PoseOverlay.jsx";
+import { Link, useSearchParams } from "react-router-dom";
+import PoseOverlay, { POSE_LIST, poseInfo } from "../components/PoseOverlay.jsx";
+import PoseRefs from "../components/PoseRefs.jsx";
 import StickerLayer, { STICKER_PALETTE } from "../components/StickerLayer.jsx";
 import StripCustomizer, { Pill, Label } from "../components/StripCustomizer.jsx";
 import { designFromTheme, getTheme } from "../data/stripThemes.js";
 import { L, getLayout, buildHalf, renderStripCanvas, exportStripAndStory } from "../utils/renderStripCanvas.js";
-import {
-  CELL_W,
-  CELL_H,
-  loadImage,
-  normalizeId,
-  isValidId,
-  downloadHalfFile,
-  readHalfFile,
-  downloadCanvas,
-} from "../utils/stripExporter.js";
+import { CELL_W, CELL_H, loadImage, normalizeId, isValidId, downloadHalfFile, readHalfFile } from "../utils/stripExporter.js";
 import { createHalf, fetchHalf } from "../utils/stripStorage.js";
+import { canvasToBlob, makeThumb, saveCompleted, downloadBlob, timeLeft } from "../utils/vaultStorage.js";
 
 const FILTERS = {
   none: { label: "Original", css: "none" },
@@ -24,6 +17,18 @@ const FILTERS = {
   cocoa: { label: "Cocoa", css: "sepia(0.4) saturate(1.2) contrast(1.05)" },
   film: { label: "Film", css: "sepia(0.5) contrast(1.1) saturate(0.9) brightness(0.95)" },
   noir: { label: "Noir", css: "grayscale(1) contrast(1.15)" },
+};
+
+const STEPS = [
+  [1, "Shoot Frames"],
+  [2, "Style & Stickers"],
+  [3, "Finish & Share"],
+];
+
+const CHIP = {
+  loading: "border-frost/50 text-frost",
+  ok: "border-frost bg-frost/10 text-frost",
+  error: "border-coral bg-coral/10 text-coral",
 };
 
 // Center-crop any image/video to one 4:5 cell.
@@ -47,16 +52,37 @@ function cropToCell(source, sw, sh, mirror) {
   return c.toDataURL("image/jpeg", 0.92);
 }
 
+function PoseTip({ pose, side }) {
+  const i = poseInfo(pose, side);
+  return (
+    <div className="rounded-2xl border border-frost/30 bg-plum p-4 text-sm">
+      <p className="font-display text-lg font-extrabold text-frost">{i.label}</p>
+      <dl className="mt-2 space-y-1.5 text-cream/80">
+        <div><dt className="inline font-bold text-cream">Head: </dt><dd className="inline">{i.head}</dd></div>
+        <div><dt className="inline font-bold text-cream">Hands: </dt><dd className="inline">{i.hands}</dd></div>
+        <div><dt className="inline font-bold text-cream">Distance: </dt><dd className="inline">{i.distance}</dd></div>
+      </dl>
+    </div>
+  );
+}
+
 export default function Booth({ side = "left" }) {
   const [params] = useSearchParams();
   const urlId = normalizeId(params.get("id") || "");
+  const tag = side === "left" ? "P1" : "P2";
 
+  const [step, setStep] = useState(1);
+  const [shootTab, setShootTab] = useState("shoot");
+  const [styleTab, setStyleTab] = useState("design");
   const [mode, setMode] = useState("camera");
+  const [facing, setFacing] = useState("user");
+  const [mirror, setMirror] = useState(true);
+  const [reviewing, setReviewing] = useState(false);
   const [design, setDesign] = useState(() => designFromTheme("classic-cream", 3));
   const [shots, setShots] = useState([null, null, null, null]);
   const [active, setActive] = useState(0);
   const [filterKey, setFilterKey] = useState("none");
-  const [guideOn, setGuideOn] = useState(true);
+  const [guideOn, setGuideOn] = useState(false);
   const [pose, setPose] = useState("heart");
   const [stickers, setStickers] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -66,10 +92,12 @@ export default function Booth({ side = "left" }) {
   const [partner, setPartner] = useState(null);
   const [stripId, setStripId] = useState(side === "right" ? urlId : "");
   const [idInput, setIdInput] = useState(side === "right" ? urlId : "");
+  const [tries, setTries] = useState(0);
+  const [loadState, setLoadState] = useState({ status: "idle", text: "" });
   const [saved, setSaved] = useState(null);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState(null);
 
   const videoRef = useRef(null);
   const fileRef = useRef(null);
@@ -77,16 +105,43 @@ export default function Booth({ side = "left" }) {
   const timerRef = useRef(null);
   const partnerRef = useRef(null);
   const previewRef = useRef(null);
+  const outRef = useRef(null);
+  const snapRef = useRef(null);
   const token = useRef(0);
 
   const css = FILTERS[filterKey].css;
   const frames = design.frames;
+  const filled = shots.slice(0, frames).filter(Boolean).length;
   const g = getLayout(frames, getTheme(design.themeId));
   const myX = side === "left" ? g.bx : g.bx + L.cellW;
+  const slotStyle = (i) => ({
+    top: `${((i * (L.cellH + L.gap)) / g.bh) * 100}%`,
+    height: `${(L.cellH / g.bh) * 100}%`,
+  });
 
-  // Camera lifecycle
+  const say = (msg, kind = "info") => setToast({ id: Date.now() + Math.random(), msg, kind });
+  const setLoad = (status, text) => setLoadState({ status, text });
+
   useEffect(() => {
-    if (mode !== "camera") return;
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    setActive((a) => Math.min(a, frames - 1));
+  }, [frames]);
+
+  // Frames stay locked to Partner 1's strip once it's loaded
+  const onDesign = (next) => {
+    const f = partner ? partner.frames : next.frames;
+    setDesign({ ...next, frames: f });
+    setActive((a) => Math.min(a, f - 1));
+  };
+
+  // Camera runs only while shooting
+  useEffect(() => {
+    if (mode !== "camera" || step !== 1) return;
     let stream;
     let cancelled = false;
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -94,7 +149,10 @@ export default function Booth({ side = "left" }) {
       return;
     }
     navigator.mediaDevices
-      .getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false })
+      .getUserMedia({
+        video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 1280 } },
+        audio: false,
+      })
       .then((s) => {
         if (cancelled) return s.getTracks().forEach((t) => t.stop());
         stream = s;
@@ -106,21 +164,34 @@ export default function Booth({ side = "left" }) {
       cancelled = true;
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [mode]);
+  }, [mode, facing, step]);
 
   useEffect(() => () => clearInterval(timerRef.current), []);
 
+  useEffect(
+    () => () => {
+      if (result) {
+        URL.revokeObjectURL(result.stripUrl);
+        URL.revokeObjectURL(result.storyUrl);
+      }
+    },
+    [result]
+  );
+
   const adoptPartner = (data) => {
     if (data.v !== 2) {
-      setNotice("That half was saved by an older version. Ask Partner 1 to save it again.");
+      setLoad("error", "That half is from an older version");
+      say("That half was saved by an older version. Ask Partner 1 to save again.", "error");
       return;
     }
     partnerRef.current = data;
     setPartner(data);
     setDesign((d) => ({ ...(data.design || d), frames: data.frames }));
     setActive(0);
+    setReviewing(false);
     setResult(null);
-    setNotice(`Loaded ${data.id} · ${data.frames} frames.`);
+    setLoad("ok", `Loaded ${data.id} · ${data.frames} frames`);
+    say(`Loaded Partner 1's half (${data.id})`, "ok");
   };
 
   // Partner 2: load Partner 1's half by Strip ID (works across devices)
@@ -130,36 +201,39 @@ export default function Booth({ side = "left" }) {
     if (!isValidId(stripId)) {
       setPartner(null);
       partnerRef.current = null;
-      setNotice("Strip IDs look like WNTR-1042.");
+      setLoad("error", "Strip IDs look like WNTR-1042");
       return;
     }
     let cancelled = false;
-    setNotice(`Loading ${stripId}…`);
+    setLoad("loading", `Loading ${stripId}…`);
     fetchHalf(stripId)
       .then((data) => {
         if (cancelled) return;
         if (!data) {
           setPartner(null);
           partnerRef.current = null;
-          setNotice(`No half found for ${stripId}. Check the ID, or ask Partner 1 to save again.`);
+          setLoad("error", `No half found for ${stripId}`);
+          say("No half found. Check the ID or ask Partner 1 to save again.", "error");
           return;
         }
         adoptPartner(data);
       })
       .catch(() => {
-        if (!cancelled) setNotice("Couldn't reach the server. Check your connection and try Load again.");
+        if (cancelled) return;
+        setLoad("error", "Couldn't reach the server");
+        say("Couldn't reach the server. Check your connection and press Load.", "error");
       });
     return () => {
       cancelled = true;
     };
-  }, [side, stripId]);
+  }, [side, stripId, tries]);
 
-  // Live canvas preview (my stickers are shown by the draggable DOM overlay)
+  // Live canvas preview (my stickers are shown by the draggable overlay)
   useEffect(() => {
     const mine = ++token.current;
     const t = setTimeout(async () => {
       try {
-        const { canvas } = await buildHalf({ shots, frames, filterCss: css, themeId: design.themeId });
+        const { canvas } = await buildHalf({ shots, frames, filterCss: css, themeId: design.themeId, tag });
         const me = { src: canvas, stickers: [] };
         const other = partner ? { src: partner.img, stickers: partner.stickers || [] } : null;
         const out = await renderStripCanvas({
@@ -179,35 +253,71 @@ export default function Booth({ side = "left" }) {
       }
     }, 100);
     return () => clearTimeout(t);
-  }, [shots, frames, css, design, partner, stripId, side]);
+  }, [shots, frames, css, design, partner, stripId, side, tag]);
+
+  useEffect(() => {
+    if (step === 3 && (result || saved)) outRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [result, saved, step]);
 
   const onImport = async (e) => {
     const f = e.target.files[0];
     e.target.value = "";
     if (!f) return;
+    setLoad("loading", `Reading ${f.name}…`);
     try {
       const data = await readHalfFile(f);
       adoptPartner(data);
       setStripId(data.id);
       setIdInput(data.id);
     } catch {
-      setNotice("That isn't a valid half file.");
+      setLoad("error", "Not a valid half file");
+      say("That isn't a valid half file.", "error");
     }
   };
 
-  const place = (idx, url) => setShots((p) => p.map((s, i) => (i === idx ? url : s)));
+  const goStep = (n) => {
+    if (n > 1 && filled < frames) say(`${filled}/${frames} frames shot so far.`);
+    setStep(n);
+    setSelected(null);
+  };
+
+  const selectSlot = (i) => {
+    if (step !== 1) setStep(1);
+    else if (i === active && mode === "upload") fileRef.current?.click();
+    setActive(i);
+    setReviewing(false);
+  };
+
+  // Next empty slot after idx, else any empty slot, else review the finished strip
+  const goNext = (idx, arr) => {
+    const list = arr.slice(0, frames);
+    let n = list.findIndex((s, k) => k > idx && !s);
+    if (n < 0) n = list.findIndex((s) => !s);
+    if (n >= 0) {
+      setActive(n);
+      setReviewing(false);
+    } else {
+      setReviewing(true);
+      say("All frames shot. Tap Next to style your strip.", "ok");
+    }
+  };
 
   const snap = (idx) => {
     const v = videoRef.current;
     if (!v || !v.videoWidth) return;
-    place(idx, cropToCell(v, v.videoWidth, v.videoHeight, true));
+    const url = cropToCell(v, v.videoWidth, v.videoHeight, mirror);
+    const arr = shots.map((s, i) => (i === idx ? url : s));
+    setShots(arr);
     setFlash(true);
     setTimeout(() => setFlash(false), 700);
-    setActive(Math.min(idx + 1, frames - 1));
+    say(`${tag} #${idx + 1} locked in`, "ok");
+    goNext(idx, arr);
   };
+  snapRef.current = snap;
 
   const startCountdown = () => {
     if (count !== null || camError) return;
+    setReviewing(false);
     const idx = active;
     let n = 3;
     setCount(n);
@@ -216,25 +326,38 @@ export default function Booth({ side = "left" }) {
       if (n <= 0) {
         clearInterval(timerRef.current);
         setCount(null);
-        snap(idx);
+        snapRef.current(idx);
       } else setCount(n);
     }, 1000);
   };
 
   const onFiles = async (e) => {
     const files = [...e.target.files].slice(0, frames - active);
-    for (let i = 0; i < files.length; i++) {
-      const url = URL.createObjectURL(files[i]);
+    e.target.value = "";
+    const arr = [...shots];
+    let i = active;
+    let ok = 0;
+    for (const f of files) {
+      const url = URL.createObjectURL(f);
       try {
         const img = await loadImage(url);
-        place(active + i, cropToCell(img, img.naturalWidth, img.naturalHeight, false));
+        arr[i] = cropToCell(img, img.naturalWidth, img.naturalHeight, false);
+        i++;
+        ok++;
       } catch {
-        setNotice("One file couldn't be read. Try a JPG or PNG.");
+        say("One file couldn't be read. Try a JPG or PNG.", "error");
       }
       URL.revokeObjectURL(url);
     }
-    setActive(Math.min(active + files.length, frames - 1));
-    e.target.value = "";
+    if (!ok) return;
+    setShots(arr);
+    say(`${ok} photo${ok > 1 ? "s" : ""} added`, "ok");
+    goNext(i - 1, arr);
+  };
+
+  const clearSlot = () => {
+    setShots((p) => p.map((s, i) => (i === active ? null : s)));
+    setReviewing(false);
   };
 
   const addSticker = (emoji) => {
@@ -247,8 +370,8 @@ export default function Booth({ side = "left" }) {
   };
 
   const finish = async () => {
-    if (!shots.slice(0, frames).every(Boolean)) return setNotice("Fill every frame first.");
-    if (side === "right" && !partner) return setNotice("Load Partner 1's Strip ID first.");
+    if (filled < frames) return say(`Fill every frame first (${filled}/${frames}).`, "error");
+    if (side === "right" && !partner) return say("Load Partner 1's Strip ID first.", "error");
     setBusy(true);
     setSelected(null);
     try {
@@ -257,6 +380,7 @@ export default function Booth({ side = "left" }) {
         frames,
         filterCss: css,
         themeId: design.themeId,
+        tag,
       });
       const warn = filterSupported ? "" : " (This browser skipped the color filter. Try Chrome.)";
 
@@ -271,10 +395,11 @@ export default function Booth({ side = "left" }) {
         });
         setStripId(data.id);
         setSaved(data);
-        setNotice(
+        say(
           cloud
             ? `Saved ${data.id}. Partner 2 can load it from any device.${warn}`
-            : `Saved ${data.id} on this browser only (cloud not connected).${warn}`
+            : `Saved ${data.id} on this browser only (cloud not connected).${warn}`,
+          cloud ? "ok" : "info"
         );
       } else {
         const { strip, story } = await exportStripAndStory({
@@ -283,139 +408,159 @@ export default function Booth({ side = "left" }) {
           right: { src: canvas, stickers },
           id: stripId,
         });
+        const [stripBlob, storyBlob, thumbBlob] = await Promise.all([
+          canvasToBlob(strip),
+          canvasToBlob(story),
+          makeThumb(strip),
+        ]);
+        let rec = null;
+        try {
+          rec = await saveCompleted({ id: stripId, frames, themeId: design.themeId, stripBlob, storyBlob, thumbBlob });
+        } catch (err) {
+          console.error(err);
+          say("Couldn't save to the Vault (storage blocked). Download your files now.", "error");
+        }
         setResult({
-          strip,
-          story,
-          stripUrl: strip.toDataURL("image/jpeg", 0.85),
-          storyUrl: story.toDataURL("image/jpeg", 0.85),
+          stripBlob,
+          storyBlob,
+          stripUrl: URL.createObjectURL(stripBlob),
+          storyUrl: URL.createObjectURL(storyBlob),
+          expiresAt: rec?.expiresAt || null,
         });
-        setNotice(`Strip and Story are ready below.${warn}`);
+        if (rec) say(`Strip and Story ready. Saved to Vault for 3 days.${warn}`, "ok");
       }
     } catch (err) {
       console.error(err);
-      setNotice(err?.message || "Something went wrong while rendering. Check the console.");
+      say(err?.message || "Something went wrong while rendering.", "error");
     } finally {
       setBusy(false);
     }
   };
 
+  const shareStory = async () => {
+    const file = new File([result.storyBlob], `story-${stripId}.png`, { type: "image/png" });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: "Our winter strip" });
+      } catch {
+        /* cancelled */
+      }
+    } else say("Sharing isn't supported here. Use Download.");
+  };
+
+  const finishLabel = busy ? "Rendering…" : side === "left" ? "Save half & get Strip ID" : "Build strip & Story";
+
   return (
-    <main className="mx-auto max-w-6xl px-6 pb-24 pt-8">
+    <main className="mx-auto min-h-dvh max-w-7xl px-4 pb-32 pt-6 sm:px-6">
       <div className={`flash-overlay ${flash ? "is-flashing" : ""}`} />
 
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4 animate-fade-up">
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 z-[60] flex justify-center px-4">
+          <p
+            key={toast.id}
+            role="status"
+            aria-live="polite"
+            className={`toast max-w-md rounded-full px-5 py-2.5 text-sm font-bold shadow-2xl ${
+              toast.kind === "error"
+                ? "bg-coral text-cream"
+                : toast.kind === "ok"
+                ? "bg-frost text-plum"
+                : "bg-cream text-plum"
+            }`}
+          >
+            {toast.msg}
+          </p>
+        </div>
+      )}
+
+      <header className="mb-4 flex flex-wrap items-end justify-between gap-4 animate-fade-up">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.25em] text-frost">
-            {side === "left" ? "Step 1 · Partner 1" : "Step 2 · Partner 2"}
+            {side === "left" ? "Partner 1 · left half" : "Partner 2 · right half"}
           </p>
-          <h1 className="font-display text-4xl font-extrabold">
-            {side === "left" ? "Left half" : "Right half"}
+          <h1 className="font-display text-3xl font-extrabold sm:text-4xl">
+            {side === "left" ? "Shoot your half" : "Complete the strip"}
             {stripId && <span className="ml-3 text-coral">#{stripId}</span>}
           </h1>
         </div>
+
         {side === "right" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const id = normalizeId(idInput);
-              setIdInput(id);
-              setStripId(id);
-            }}
-            className="flex flex-wrap gap-2"
-          >
-            <input
-              value={idInput}
-              onChange={(e) => setIdInput(e.target.value)}
-              placeholder="WNTR-1042"
-              aria-label="Strip ID"
-              className="w-40 rounded-full border border-cream/20 bg-plum px-4 py-2 uppercase tracking-widest focus:border-frost focus:outline-none"
-            />
-            <Pill active type="submit">Load</Pill>
-            <Pill onClick={() => importRef.current?.click()}>Import file</Pill>
-            <input ref={importRef} type="file" accept=".json,application/json" hidden onChange={onImport} />
-          </form>
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const id = normalizeId(idInput);
+                setIdInput(id);
+                if (!id) return setLoad("error", "Enter a Strip ID");
+                if (id === partnerRef.current?.id) return say(`${id} is already loaded`);
+                setStripId(id);
+                setTries((t) => t + 1);
+              }}
+              className="flex flex-wrap gap-2"
+            >
+              <input
+                value={idInput}
+                onChange={(e) => setIdInput(e.target.value)}
+                placeholder="WNTR-1042"
+                aria-label="Strip ID"
+                className="min-h-11 w-40 rounded-full border border-cream/20 bg-plum px-4 py-2 uppercase tracking-widest focus:border-frost focus:outline-none"
+              />
+              <Pill active type="submit">Load</Pill>
+              <Pill onClick={() => importRef.current?.click()}>Import file</Pill>
+              <input ref={importRef} type="file" accept=".json,application/json" hidden onChange={onImport} />
+            </form>
+            {loadState.status !== "idle" && (
+              <span
+                className={`rounded-full border px-3 py-1 text-xs font-bold ${CHIP[loadState.status]} ${
+                  loadState.status === "loading" ? "animate-pulse" : ""
+                }`}
+              >
+                {loadState.status === "ok" ? "✓ " : loadState.status === "error" ? "! " : ""}
+                {loadState.text}
+              </span>
+            )}
+          </div>
         )}
       </header>
 
-      <div className="grid gap-8 lg:grid-cols-2">
-        {/* Capture */}
-        <section>
-          <div className="relative mx-auto aspect-[4/5] w-full max-w-md overflow-hidden rounded-3xl border border-cream/10 bg-plum-soft">
-            {mode === "camera" ? (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full -scale-x-100 object-cover"
-                style={{ filter: css }}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="absolute inset-0 flex items-center justify-center text-cream/60"
+      {/* Step bar */}
+      <ol aria-label="Steps" className="mb-5 flex gap-2 overflow-x-auto pb-1">
+        {STEPS.map(([n, label]) => (
+          <li key={n}>
+            <button
+              type="button"
+              onClick={() => goStep(n)}
+              aria-current={step === n ? "step" : undefined}
+              className={`flex min-h-11 items-center gap-2 whitespace-nowrap rounded-full px-4 text-sm font-bold transition ${
+                step === n ? "bg-coral text-cream" : "bg-cream/10 text-cream/80 hover:bg-cream/20"
+              }`}
+            >
+              <span
+                className={`grid h-6 w-6 place-items-center rounded-full text-xs ${
+                  step === n ? "bg-cream text-coral" : step > n ? "bg-frost text-plum" : "bg-plum text-cream/70"
+                }`}
               >
-                {shots[active] ? (
-                  <img src={shots[active]} alt="" className="h-full w-full object-cover" style={{ filter: css }} />
-                ) : (
-                  "Tap to upload photo(s)"
-                )}
-              </button>
-            )}
-            {guideOn && <PoseOverlay pose={pose} side={side} tone={side === "left" ? "frost" : "coral"} />}
-            {camError && mode === "camera" && (
-              <p className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-cream/70">{camError}</p>
-            )}
-            {count !== null && (
-              <div
-                key={count}
-                className="absolute inset-0 grid place-items-center font-display text-9xl font-extrabold text-cream drop-shadow-lg animate-fade-up"
-              >
-                {count}
-              </div>
-            )}
-          </div>
+                {step > n ? "✓" : n}
+              </span>
+              {label}
+            </button>
+          </li>
+        ))}
+      </ol>
 
-          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={onFiles} />
-
-          <div className="mx-auto mt-5 flex max-w-md flex-wrap items-center justify-center gap-3">
-            <Pill active={mode === "camera"} onClick={() => setMode("camera")}>Camera</Pill>
-            <Pill active={mode === "upload"} onClick={() => setMode("upload")}>Upload</Pill>
-            {mode === "camera" ? (
-              <button
-                type="button"
-                onClick={startCountdown}
-                disabled={count !== null || !!camError}
-                className="shutter-btn px-6 py-3 font-bold disabled:opacity-50"
-              >
-                ● Snap frame {active + 1}
-              </button>
-            ) : (
-              <button type="button" onClick={() => fileRef.current?.click()} className="shutter-btn px-6 py-3 font-bold">
-                Choose photo(s)
-              </button>
-            )}
-            <Pill onClick={() => place(active, null)}>Clear frame</Pill>
-          </div>
-
-          <div className="mx-auto mt-4 flex max-w-md flex-wrap items-center justify-center gap-2">
-            {Array.from({ length: frames }, (_, i) => (
-              <Pill key={i} active={i === active} onClick={() => setActive(i)}>
-                {shots[i] ? "✓ " : ""}Frame {i + 1}
-              </Pill>
-            ))}
-          </div>
-        </section>
-
-        {/* Live canvas preview */}
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+        {/* Live strip: camera feed sits inside the active slot */}
         <section>
           <div
-            className="relative mx-auto w-full max-w-md overflow-hidden rounded-xl shadow-2xl"
-            style={{ aspectRatio: `${g.W} / ${g.H}` }}
+            className="relative mx-auto overflow-hidden rounded-xl shadow-2xl"
+            style={{
+              aspectRatio: `${g.W} / ${g.H}`,
+              width: `min(100%, 26rem, max(16rem, calc((100dvh - 9rem) * ${g.W / g.H})))`,
+            }}
             onPointerDown={() => setSelected(null)}
           >
             <canvas ref={previewRef} className="absolute inset-0 h-full w-full" />
+
             <div
               className="absolute"
               style={{
@@ -425,101 +570,302 @@ export default function Booth({ side = "left" }) {
                 height: `${(g.bh / g.H) * 100}%`,
               }}
             >
+              {Array.from({ length: frames }, (_, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-label={`${tag} #${i + 1}`}
+                  onClick={() => selectSlot(i)}
+                  className="absolute inset-x-0"
+                  style={slotStyle(i)}
+                />
+              ))}
+
+              {step === 1 && mode === "camera" && (
+                <div
+                  className={`pointer-events-none absolute inset-x-0 overflow-hidden bg-plum transition-[top] duration-300 ${
+                    reviewing ? "invisible" : ""
+                  }`}
+                  style={slotStyle(active)}
+                >
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`h-full w-full object-cover ${mirror ? "-scale-x-100" : ""}`}
+                    style={{ filter: css }}
+                  />
+                </div>
+              )}
+
+              {step === 1 && (
+                <div className="pointer-events-none absolute inset-x-0 transition-[top] duration-300" style={slotStyle(active)}>
+                  {guideOn && <PoseOverlay pose={pose} side={side} tone={side === "left" ? "frost" : "coral"} />}
+                  <span className="absolute inset-0 ring-4 ring-inset ring-frost" />
+                  <span className="absolute left-1.5 top-1.5 rounded-full bg-plum/80 px-2 py-0.5 text-[10px] font-bold tracking-widest text-cream">
+                    {tag} #{active + 1}
+                  </span>
+                  {count !== null && (
+                    <div
+                      key={count}
+                      className="absolute inset-0 grid place-items-center font-display text-7xl font-extrabold text-cream drop-shadow-lg animate-fade-up"
+                    >
+                      {count}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <StickerLayer stickers={stickers} onChange={setStickers} selectedId={selected} onSelect={setSelected} />
             </div>
           </div>
           <p className="mt-2 text-center text-xs text-cream/50">
-            Live preview · stickers sit on your half; drag to move, coral dot to resize
+            {frames} frames · tap any slot to retake · {filled}/{frames} shot
           </p>
+        </section>
+
+        {/* Step panel */}
+        <section className="rounded-3xl border border-cream/10 bg-plum-soft p-4 sm:p-5">
+          <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={onFiles} />
+
+          {step === 1 && (
+            <div>
+              <div role="tablist" aria-label="Shoot controls" className="mb-5 flex flex-wrap gap-2">
+                {[["shoot", "Shoot"], ["pose", "Pose guide"], ["refs", "Pose Refs"]].map(([k, label]) => (
+                  <Pill key={k} role="tab" aria-selected={shootTab === k} active={shootTab === k} onClick={() => setShootTab(k)}>
+                    {label}
+                  </Pill>
+                ))}
+              </div>
+
+              {shootTab === "shoot" && (
+                <div className="space-y-5">
+                  <div>
+                    <Label>Source</Label>
+                    <div className="flex flex-wrap gap-2">
+                      <Pill active={mode === "camera"} onClick={() => setMode("camera")}>Camera</Pill>
+                      <Pill active={mode === "upload"} onClick={() => setMode("upload")}>Upload</Pill>
+                      {mode === "camera" && (
+                        <>
+                          <Pill active={mirror} onClick={() => setMirror((m) => !m)}>Mirror {mirror ? "on" : "off"}</Pill>
+                          <Pill
+                            onClick={() => {
+                              const next = facing === "user" ? "environment" : "user";
+                              setFacing(next);
+                              setMirror(next === "user");
+                            }}
+                          >
+                            Flip camera
+                          </Pill>
+                        </>
+                      )}
+                      <Pill onClick={clearSlot}>Clear {tag} #{active + 1}</Pill>
+                    </div>
+                    {camError && mode === "camera" && (
+                      <p className="mt-3 rounded-xl bg-coral/10 p-3 text-sm text-coral">{camError}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <Label>Frames {partner && "(locked to Partner 1)"}</Label>
+                    <div className="flex gap-2">
+                      {[2, 3, 4].map((n) => (
+                        <Pill
+                          key={n}
+                          active={frames === n}
+                          disabled={!!partner}
+                          onClick={() => onDesign({ ...design, frames: n })}
+                        >
+                          {n}
+                        </Pill>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label>Slots</Label>
+                    <div className="flex flex-wrap gap-2">
+                      {Array.from({ length: frames }, (_, i) => (
+                        <Pill key={i} active={i === active} onClick={() => selectSlot(i)}>
+                          {shots[i] ? "✓ " : ""}{tag} #{i + 1}
+                        </Pill>
+                      ))}
+                    </div>
+                  </div>
+
+                  {guideOn && <PoseTip pose={pose} side={side} />}
+                </div>
+              )}
+
+              {shootTab === "pose" && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap gap-2">
+                    <Pill active={guideOn} onClick={() => setGuideOn((v) => !v)}>
+                      {guideOn ? "Guides on" : "Guides off"}
+                    </Pill>
+                    {POSE_LIST.map(([key, label]) => (
+                      <Pill key={key} active={guideOn && pose === key} onClick={() => { setPose(key); setGuideOn(true); }}>
+                        {label}
+                      </Pill>
+                    ))}
+                  </div>
+                  <PoseTip pose={pose} side={side} />
+                </div>
+              )}
+
+              {shootTab === "refs" && <PoseRefs />}
+            </div>
+          )}
+
+          {step === 2 && (
+            <div>
+              <div role="tablist" aria-label="Style controls" className="mb-5 flex flex-wrap gap-2">
+                {[["design", "Design"], ["filter", "Filter"], ["stickers", "Stickers"]].map(([k, label]) => (
+                  <Pill key={k} role="tab" aria-selected={styleTab === k} active={styleTab === k} onClick={() => setStyleTab(k)}>
+                    {label}
+                  </Pill>
+                ))}
+              </div>
+
+              {styleTab === "design" && <StripCustomizer design={design} onChange={onDesign} lockFrames={!!partner} />}
+
+              {styleTab === "filter" && (
+                <div>
+                  <Label>Photo filter</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.entries(FILTERS).map(([key, f]) => (
+                      <Pill key={key} active={filterKey === key} onClick={() => setFilterKey(key)}>
+                        {f.label}
+                      </Pill>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {styleTab === "stickers" && (
+                <div>
+                  <Label>Tap to add · drag to move · coral dot resizes</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {STICKER_PALETTE.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => addSticker(emoji)}
+                        className="grid h-11 w-11 place-items-center rounded-xl bg-cream/10 text-2xl transition hover:bg-cream/20 active:scale-90"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                    <Pill onClick={() => { setStickers([]); setSelected(null); }}>Clear all</Pill>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-5">
+              <div>
+                <Label>Ready to finish?</Label>
+                <ul className="space-y-1.5 text-sm text-cream/80">
+                  <li>{filled === frames ? "✓" : "○"} {filled}/{frames} frames shot</li>
+                  {side === "right" && <li>{partner ? "✓" : "○"} Partner 1's half {partner ? partner.id : "not loaded"}</li>}
+                  <li>✓ Theme: {getTheme(design.themeId).name}</li>
+                </ul>
+              </div>
+
+              <button type="button" onClick={finish} disabled={busy} className="shutter-btn min-h-11 px-8 py-3 font-bold disabled:opacity-60">
+                {finishLabel}
+              </button>
+
+              <div ref={outRef}>
+                {side === "left" && saved && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-frost/40 bg-plum p-4 animate-fade-up">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-widest text-frost">Your Strip ID</p>
+                      <p className="font-display text-4xl font-extrabold text-coral">{saved.id}</p>
+                    </div>
+                    <Pill onClick={() => { navigator.clipboard?.writeText(saved.id); say("ID copied", "ok"); }}>Copy ID</Pill>
+                    <Pill onClick={() => downloadHalfFile(saved.id, saved)}>Half file</Pill>
+                    <p className="w-full text-sm text-cream/60">
+                      Send this ID to Partner 2. If the cloud isn't connected, share the half file and use "Import file".
+                    </p>
+                  </div>
+                )}
+
+                {side === "right" && result && (
+                  <div className="space-y-4 animate-fade-up">
+                    <div className="grid items-start gap-4 sm:grid-cols-[1fr_auto]">
+                      <div>
+                        <Label>Strip</Label>
+                        <img src={result.stripUrl} alt="Combined strip" className="max-h-[420px] rounded-xl shadow-2xl" />
+                        <div className="mt-3">
+                          <Pill active onClick={() => downloadBlob(result.stripBlob, `strip-${stripId}.png`)}>Download strip</Pill>
+                        </div>
+                      </div>
+                      <div>
+                        <Label>Story · 9:16</Label>
+                        <img src={result.storyUrl} alt="Story" className="w-40 rounded-xl shadow-2xl" />
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <Pill active onClick={() => downloadBlob(result.storyBlob, `story-${stripId}.png`)}>Download</Pill>
+                          <Pill onClick={shareStory}>Share</Pill>
+                        </div>
+                      </div>
+                    </div>
+                    <p className="rounded-xl bg-plum p-3 text-sm text-cream/70">
+                      {result.expiresAt ? (
+                        <>
+                          Saved to your <Link to="/vault" className="font-bold text-frost underline">Vault</Link> ·{" "}
+                          {timeLeft(result.expiresAt)}
+                        </>
+                      ) : (
+                        "Not saved to the Vault. Download your files now."
+                      )}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </section>
       </div>
 
-      <StripCustomizer design={design} onChange={setDesign} lockFrames={!!partner} />
+      {/* Sticky action bar */}
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-cream/10 bg-plum/90 backdrop-blur-md">
+        <div
+          className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 pt-3 sm:px-6"
+          style={{ paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom, 0px))" }}
+        >
+          <Pill disabled={step === 1} onClick={() => goStep(step - 1)}>← Back</Pill>
 
-      {/* Capture tools */}
-      <section className="mt-6 grid gap-6 rounded-3xl border border-cream/10 bg-plum-soft p-6 md:grid-cols-2">
-        <div className="md:col-span-2">
-          <Label>Pose guide</Label>
-          <div className="flex flex-wrap gap-2">
-            <Pill active={guideOn} onClick={() => setGuideOn((v) => !v)}>
-              {guideOn ? "Guides on" : "Guides off"}
-            </Pill>
-            {POSE_LIST.map(([key, label]) => (
-              <Pill key={key} active={guideOn && pose === key} onClick={() => { setPose(key); setGuideOn(true); }}>
-                {label}
-              </Pill>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <Label>Photo filter</Label>
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(FILTERS).map(([key, f]) => (
-              <Pill key={key} active={filterKey === key} onClick={() => setFilterKey(key)}>
-                {f.label}
-              </Pill>
-            ))}
-          </div>
-        </div>
-
-        <div>
-          <Label>Stickers</Label>
-          <div className="flex flex-wrap gap-2">
-            {STICKER_PALETTE.map((emoji) => (
+          {step === 1 &&
+            (mode === "camera" ? (
               <button
-                key={emoji}
                 type="button"
-                onClick={() => addSticker(emoji)}
-                className="grid h-11 w-11 place-items-center rounded-xl bg-cream/10 text-2xl transition hover:bg-cream/20 active:scale-90"
+                onClick={startCountdown}
+                disabled={count !== null || !!camError}
+                className="shutter-btn min-h-11 px-6 py-2.5 font-bold disabled:opacity-50"
               >
-                {emoji}
+                ● {shots[active] ? "Retake" : "Snap"} {tag} #{active + 1}
+              </button>
+            ) : (
+              <button type="button" onClick={() => fileRef.current?.click()} className="shutter-btn min-h-11 px-6 py-2.5 font-bold">
+                Choose photo(s)
               </button>
             ))}
-            <Pill onClick={() => { setStickers([]); setSelected(null); }}>Clear</Pill>
-          </div>
-        </div>
-      </section>
 
-      <div className="mt-8 flex flex-wrap items-center gap-4">
-        <button type="button" onClick={finish} disabled={busy} className="shutter-btn px-8 py-3 font-bold disabled:opacity-60">
-          {busy ? "Rendering…" : side === "left" ? "Save half & get Strip ID" : "Build strip & Story"}
-        </button>
-        {notice && <p role="status" className="text-sm text-frost">{notice}</p>}
+          {step < 3 && (
+            <Pill active={step === 2 || filled === frames} onClick={() => goStep(step + 1)}>Next →</Pill>
+          )}
+
+          {step === 3 && (
+            <button type="button" onClick={finish} disabled={busy} className="shutter-btn min-h-11 px-6 py-2.5 font-bold disabled:opacity-60 sm:px-8">
+              {finishLabel}
+            </button>
+          )}
+        </div>
       </div>
-
-      {side === "left" && saved && (
-        <div className="mt-6 flex flex-wrap items-center gap-4 rounded-2xl border border-frost/40 bg-plum-soft p-5 animate-fade-up">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-frost">Your Strip ID</p>
-            <p className="font-display text-4xl font-extrabold text-coral">{saved.id}</p>
-          </div>
-          <Pill onClick={() => navigator.clipboard?.writeText(saved.id)}>Copy ID</Pill>
-          <Pill onClick={() => downloadHalfFile(saved.id, saved)}>Download half file</Pill>
-          <p className="w-full text-sm text-cream/60">
-            Send this ID to Partner 2. If the cloud isn't connected, use "Download half file" and have them "Import file".
-          </p>
-        </div>
-      )}
-
-      {side === "right" && result && (
-        <section className="mt-10 grid items-start gap-8 md:grid-cols-[1fr_auto] animate-fade-up">
-          <div>
-            <Label>Strip</Label>
-            <img src={result.stripUrl} alt="Combined strip" className="max-h-[560px] rounded-xl shadow-2xl" />
-            <div className="mt-3">
-              <Pill active onClick={() => downloadCanvas(result.strip, `strip-${stripId}.png`)}>Download strip</Pill>
-            </div>
-          </div>
-          <div>
-            <Label>Instagram Story · 9:16</Label>
-            <img src={result.storyUrl} alt="Story" className="w-56 rounded-xl shadow-2xl" />
-            <div className="mt-3">
-              <Pill active onClick={() => downloadCanvas(result.story, `story-${stripId}.png`)}>Download Story</Pill>
-            </div>
-          </div>
-        </section>
-      )}
     </main>
   );
 }

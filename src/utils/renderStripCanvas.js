@@ -71,7 +71,7 @@ export function getLayout(frames, theme) {
 }
 
 /* ---------- one partner's vertical half (photos + filter only; stickers stay separate) ---------- */
-export async function buildHalf({ shots, frames, filterCss = "none", themeId }) {
+export async function buildHalf({ shots, frames, filterCss = "none", themeId, tag = "" }) {
   const th = getTheme(themeId);
   const c = mk(L.cellW, frames * L.cellH + (frames - 1) * L.gap);
   const ctx = c.getContext("2d");
@@ -87,10 +87,10 @@ export async function buildHalf({ shots, frames, filterCss = "none", themeId }) 
       ctx.fillStyle = th.photoBg;
       ctx.fillRect(0, y, L.cellW, L.cellH);
       ctx.fillStyle = rgba(th.ink, 0.3);
-      ctx.font = `800 72px ${SERIF}`;
+      ctx.font = `800 60px ${SERIF}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(String(i + 1), L.cellW / 2, y + L.cellH / 2);
+      ctx.fillText(`${tag ? tag + " " : ""}#${i + 1}`, L.cellW / 2, y + L.cellH / 2);
     }
   }
   return { canvas: c, filterSupported: canFilter || filterCss === "none" };
@@ -341,10 +341,10 @@ export async function renderStripCanvas({ design, left, right, id = "", scale = 
         ctx.fillStyle = th.photoBg;
         ctx.fillRect(dx, y, L.cellW, L.cellH);
         ctx.fillStyle = rgba(th.ink, 0.35);
-        ctx.font = `800 30px ${SERIF}`;
+                ctx.font = `800 56px ${SERIF}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(label, dx + L.cellW / 2, y + L.cellH / 2);
+        ctx.fillText(`${dx === g.bx ? "P1" : "P2"} #${i + 1}`, dx + L.cellW / 2, y + L.cellH / 2);
       }
     };
     const zig = (which) => {

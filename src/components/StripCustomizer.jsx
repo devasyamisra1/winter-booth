@@ -4,7 +4,7 @@ export const Pill = ({ active, ...props }) => (
   <button
     type="button"
     {...props}
-    className={`rounded-full px-4 py-1.5 text-sm font-medium transition disabled:opacity-40 ${
+    className={`min-h-11 rounded-full px-4 py-1.5 text-sm font-medium transition disabled:opacity-40 ${
       active ? "bg-coral text-cream" : "bg-cream/10 text-cream/80 hover:bg-cream/20"
     }`}
   />
@@ -15,7 +15,7 @@ export const Label = ({ children }) => (
 );
 
 const input =
-  "w-full rounded-xl border border-cream/20 bg-plum px-4 py-2 text-cream placeholder:text-cream/40 focus:border-frost focus:outline-none";
+  "min-h-11 w-full rounded-xl border border-cream/20 bg-plum px-4 py-2 text-cream placeholder:text-cream/40 focus:border-frost focus:outline-none";
 
 export default function StripCustomizer({ design, onChange, lockFrames = false }) {
   const set = (patch) => onChange({ ...design, ...patch });
@@ -36,8 +36,7 @@ export default function StripCustomizer({ design, onChange, lockFrames = false }
   };
 
   return (
-    <section className="mt-10 rounded-3xl border border-cream/10 bg-plum-soft p-6">
-      <h2 className="mb-5 font-display text-2xl font-extrabold">Strip designer</h2>
+      <section>
 
       <Label>Theme</Label>
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
