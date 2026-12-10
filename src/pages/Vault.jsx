@@ -1,27 +1,63 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Pill } from "../components/StripCustomizer.jsx";
-import { listCompleted, removeCompleted, downloadBlob, timeLeft } from "../utils/vaultStorage.js";
+import StatusBadge from "../components/StatusBadge.jsx";
+import {
+  listCompleted,
+  listWaiting,
+  untrackWaiting,
+  removeCompleted,
+  downloadBlob,
+  timeLeft,
+  extFor,
+} from "../utils/vaultStorage.js";
+import { syncWaiting } from "../utils/vaultSync.js";
+import { loadSample } from "../utils/sampleStrip.js";
+import { copyText, partnerLink } from "../utils/stripId.js";
 
 export default function Vault() {
   const [items, setItems] = useState(null);
+  const [waiting, setWaiting] = useState([]);
   const [thumbs, setThumbs] = useState({});
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
 
-  const load = () =>
-    listCompleted()
-      .then(setItems)
-      .catch(() => {
-        setError("Couldn't open saved strips. Is private browsing on?");
-        setItems([]);
-      });
+  const say = (t) => {
+    setNote(t);
+    setTimeout(() => setNote(""), 2500);
+  };
+
+  const refresh = useCallback(async () => {
+    try {
+      await syncWaiting();
+    } catch (e) {
+      console.error(e);
+    }
+    try {
+      setItems(await listCompleted());
+    } catch {
+      setError("Couldn't open saved strips. Is private browsing on?");
+      setItems([]);
+    }
+    setWaiting(listWaiting());
+    setNow(Date.now());
+  }, []);
 
   useEffect(() => {
-    load();
-    const t = setInterval(() => setNow(Date.now()), 30000);
-    return () => clearInterval(t);
-  }, []);
+    refresh();
+    const tick = setInterval(() => setNow(Date.now()), 30000);
+    const poll = setInterval(() => {
+      if (listWaiting().length) refresh();
+    }, 20000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(tick);
+      clearInterval(poll);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [refresh]);
 
   useEffect(() => {
     if (!items) return;
@@ -32,6 +68,29 @@ export default function Vault() {
 
   const live = (items || []).filter((i) => i.expiresAt > now);
 
+  const sample = async () => {
+    setBusy(true);
+    try {
+      await loadSample();
+      await refresh();
+    } catch (e) {
+      console.error(e);
+      setError("Couldn't build the sample strip.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (text, label) => say((await copyText(text)) ? `${label} copied` : "Couldn't copy. Select and copy manually.");
+
+  const share = async (id) => {
+    try {
+      await navigator.share({ title: "Finish our winter strip", text: `Join my photo strip ${id}`, url: partnerLink(id) });
+    } catch {
+      /* cancelled */
+    }
+  };
+
   return (
     <main className="mx-auto min-h-dvh max-w-6xl px-4 pb-24 pt-10 sm:px-6">
       <header className="mb-8 animate-fade-up">
@@ -40,53 +99,106 @@ export default function Vault() {
           Strip <span className="text-coral">Vault</span>
         </h1>
         <p className="mt-2 max-w-xl text-cream/70">
-          Finished strips stay here for 3 days, then disappear. Download anything you want to keep.
+          Strips stay here for 3 days. Completed ones show up for both partners. Download anything you want to keep.
         </p>
+        {note && <p role="status" className="toast mt-3 inline-block rounded-full bg-frost px-4 py-1.5 text-sm font-bold text-plum">{note}</p>}
       </header>
 
       {error && <p className="mb-4 rounded-xl bg-coral/10 p-3 text-sm text-coral">{error}</p>}
       {items === null && <p className="animate-pulse text-cream/60">Loading…</p>}
 
+      {waiting.length > 0 && (
+        <section className="mb-10">
+          <h2 className="mb-3 font-display text-xl font-extrabold">Waiting for Partner 2</h2>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {waiting.map((w) => (
+              <article key={w.id} className="rounded-3xl border border-cream/10 bg-plum-soft p-4 animate-fade-up">
+                <div className="flex gap-3">
+                  <div className="grid h-24 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-plum text-2xl">
+                    {w.thumb ? <img src={w.thumb} alt="" className="h-full w-full object-cover" /> : "⏳"}
+                  </div>
+                  <div className="min-w-0">
+                    <StatusBadge done={false} />
+                    <p className="mt-2 font-display text-xl font-extrabold text-coral">#{w.id}</p>
+                    <p className="text-xs text-cream/60">
+                      {w.frames} frames · {timeLeft(w.expiresAt, now)}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Pill onClick={() => copy(w.id, "ID")}>Copy ID</Pill>
+                  <Pill active onClick={() => copy(partnerLink(w.id), "Link")}>Copy link</Pill>
+                  {typeof navigator !== "undefined" && navigator.share && <Pill onClick={() => share(w.id)}>Share</Pill>}
+                  <Pill onClick={() => { untrackWaiting(w.id); setWaiting(listWaiting()); }}>Dismiss</Pill>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
       {items !== null && live.length === 0 && (
         <div className="rounded-3xl border border-dashed border-cream/20 p-10 text-center animate-fade-up">
           <p className="text-5xl">🗃️</p>
-          <p className="mt-3 font-display text-xl font-extrabold">Nothing saved yet</p>
-          <p className="mt-1 text-sm text-cream/60">Completed strips from Partner 2 show up here.</p>
-          <Link to="/complete" className="shutter-btn mt-6 inline-flex min-h-11 items-center px-6 py-2.5 font-bold">
-            Complete a strip →
-          </Link>
+          <p className="mt-3 font-display text-xl font-extrabold">No completed strips yet</p>
+          <p className="mt-1 text-sm text-cream/60">Finished strips appear here for both partners. Want to try it first?</p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              onClick={sample}
+              disabled={busy}
+              className="shutter-btn inline-flex min-h-11 items-center px-6 py-2.5 font-bold disabled:opacity-60"
+            >
+              {busy ? "Building…" : "Load Sample Couple Strip"}
+            </button>
+            <Link
+              to="/start"
+              className="inline-flex min-h-11 items-center rounded-full border border-cream/25 px-6 py-2.5 font-bold text-cream transition hover:bg-cream/10"
+            >
+              Start a real one
+            </Link>
+          </div>
         </div>
       )}
 
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {live.map((i) => (
-          <article key={i.key} className="rounded-3xl border border-cream/10 bg-plum-soft p-4 animate-fade-up">
-            <div className="grid h-64 place-items-center overflow-hidden rounded-2xl bg-plum">
-              {thumbs[i.key] && <img src={thumbs[i.key]} alt={`Strip ${i.id}`} className="h-full object-contain" />}
-            </div>
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <div>
-                <p className="font-display text-xl font-extrabold text-coral">#{i.id}</p>
-                <p className="text-xs text-cream/60">
-                  {i.frames} frames · {new Date(i.createdAt).toLocaleDateString()}
-                </p>
-              </div>
-              <span
-                className={`rounded-full border px-3 py-1 text-xs font-bold ${
-                  i.expiresAt - now < 6 * 3600 * 1000 ? "border-coral text-coral" : "border-frost/50 text-frost"
-                }`}
-              >
-                {timeLeft(i.expiresAt, now)}
-              </span>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <Pill active onClick={() => downloadBlob(i.strip, `strip-${i.id}.png`)}>Strip</Pill>
-              <Pill active onClick={() => downloadBlob(i.story, `story-${i.id}.png`)}>Story 9:16</Pill>
-              <Pill onClick={() => removeCompleted(i.key).then(load)}>Delete</Pill>
-            </div>
-          </article>
-        ))}
-      </div>
+      {live.length > 0 && (
+        <section>
+          <h2 className="mb-3 font-display text-xl font-extrabold">Completed</h2>
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {live.map((i) => (
+              <article key={i.key} className="rounded-3xl border border-cream/10 bg-plum-soft p-4 animate-fade-up">
+                <div className="grid h-64 place-items-center overflow-hidden rounded-2xl bg-plum">
+                  {thumbs[i.key] && <img src={thumbs[i.key]} alt={`Strip ${i.id}`} className="h-full object-contain" />}
+                </div>
+                <div className="mt-3 flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-display text-xl font-extrabold text-coral">#{i.id}</p>
+                    <p className="text-xs text-cream/60">
+                      {i.frames} frames · {new Date(i.createdAt).toLocaleDateString()}
+                      {i.role === "sample" && " · sample"}
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                      i.expiresAt - now < 6 * 3600 * 1000 ? "border-coral text-coral" : "border-frost/50 text-frost"
+                    }`}
+                  >
+                    {timeLeft(i.expiresAt, now)}
+                  </span>
+                </div>
+                <div className="mt-3">
+                  <StatusBadge done />
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Pill active onClick={() => downloadBlob(i.strip, `strip-${i.id}.${extFor(i.strip)}`)}>Strip</Pill>
+                  <Pill active onClick={() => downloadBlob(i.story, `story-${i.id}.${extFor(i.story)}`)}>Story 9:16</Pill>
+                  <Pill onClick={() => removeCompleted(i.key).then(refresh)}>Delete</Pill>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </main>
   );
 }
