@@ -1,4 +1,5 @@
 import { Routes, Route } from "react-router-dom";
+import InAppBanner from "./components/InAppBanner.jsx";
 import Navbar from "./components/Navbar.jsx";
 import Footer from "./components/Footer.jsx";
 import Home from "./pages/Home.jsx";
@@ -9,6 +10,7 @@ import Vault from "./pages/Vault.jsx";
 export default function App() {
   return (
     <>
+      <InAppBanner />
       <Navbar />
       <Routes>
         <Route path="/" element={<Home />} />

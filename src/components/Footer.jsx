@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
 
-const FEEDBACK_EMAIL = "hello@halfframe.app";
+const FEEDBACK_EMAIL = "hello.halfframe@gmail.com";
 
 export default function Footer() {
   const { pathname } = useLocation();

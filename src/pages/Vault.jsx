@@ -15,6 +15,7 @@ import { syncWaiting } from "../utils/vaultSync.js";
 import { loadSample } from "../utils/sampleStrip.js";
 import { copyText, partnerLink } from "../utils/stripId.js";
 import { track } from "../utils/analytics.js";
+import { shareImage } from "../utils/shareImage.js";
 
 export default function Vault() {
   const [items, setItems] = useState(null);
@@ -224,6 +225,24 @@ export default function Vault() {
                     }}
                   >
                     Story 9:16
+                  </Pill>
+                                    <Pill
+                    onClick={() =>
+                      shareImage(i.strip, `strip-${i.id}.${extFor(i.strip)}`, "My HalfFrame strip").then(
+                        (r) => r === "shared" && track("strip_exported", { source: "vault", method: "share" })
+                      )
+                    }
+                  >
+                    Share strip
+                  </Pill>
+                  <Pill
+                    onClick={() =>
+                      shareImage(i.story, `story-${i.id}.${extFor(i.story)}`, "My HalfFrame Story").then(
+                        (r) => r === "shared" && track("story_exported", { source: "vault", method: "share" })
+                      )
+                    }
+                  >
+                    Share Story
                   </Pill>
                   <Pill onClick={() => removeCompleted(i.key).then(refresh)}>Delete</Pill>
                 </div>

@@ -8,7 +8,7 @@ import StickerLayer, { STICKER_PALETTE } from "../components/StickerLayer.jsx";
 import StripCustomizer, { Pill, Label } from "../components/StripCustomizer.jsx";
 import { designFromTheme, getTheme } from "../data/stripThemes.js";
 import { L, getLayout, buildHalf, renderStripCanvas, exportStripAndStory } from "../utils/renderStripCanvas.js";
-import { CELL_W, CELL_H, loadImage, downloadHalfFile, readHalfFile } from "../utils/stripExporter.js";
+import { CELL_W, CELL_H, downloadHalfFile, readHalfFile } from "../utils/stripExporter.js";
 import { ID_RE, normalizeId, sanitizeTyping, copyText } from "../utils/stripId.js";
 import { createHalf, fetchHalf, completeStrip } from "../utils/stripStorage.js";
 import {
@@ -22,6 +22,10 @@ import {
   downloadBlob,
 } from "../utils/vaultStorage.js";
 import { syncWaiting } from "../utils/vaultSync.js";
+import { compressCanvas, fileToCanvas } from "../utils/imageTools.js";
+import { loadDraft, saveDraft, clearDraft } from "../utils/draft.js";
+import { shareImage } from "../utils/shareImage.js";
+import { isInAppBrowser } from "../utils/inApp.js";
 import { track } from "../utils/analytics.js";
 
 const FILTERS = {
@@ -46,6 +50,8 @@ const CHIP = {
 };
 
 function camMessage(err) {
+  if (isInAppBrowser())
+    return "This in-app browser blocks the camera. Tap ••• and choose Open in Safari / Chrome, or add photos from your device.";
   const n = err?.name || "";
   if (n === "NotAllowedError" || n === "SecurityError" || n === "PermissionDeniedError")
     return "Camera access is blocked. Allow it in your browser’s site settings, or add photos from your device.";
@@ -56,7 +62,7 @@ function camMessage(err) {
   return "The camera couldn’t start.";
 }
 
-// Crop (cover) or letterbox (contain) any image/video into one 4:5 cell.
+// Crop (cover) or letterbox (contain) any image/video into one 4:5 cell, then compress it.
 function cropToCell(source, sw, sh, mirror, fit = "cover") {
   const c = document.createElement("canvas");
   c.width = CELL_W;
@@ -83,7 +89,7 @@ function cropToCell(source, sw, sh, mirror, fit = "cover") {
     }
     ctx.drawImage(source, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, CELL_W, CELL_H);
   }
-  return c.toDataURL("image/jpeg", 0.92);
+  return compressCanvas(c, { maxSide: 1080, quality: 0.82, type: "auto" });
 }
 
 function PoseTip({ pose, side }) {
@@ -128,22 +134,30 @@ export default function Booth({ side = "left" }) {
   const tag = side === "left" ? "P1" : "P2";
   const who = side === "left" ? "partner1" : "partner2";
 
+  // Unsaved session restored after an accidental refresh (read once)
+  const [draft] = useState(() => loadDraft(side));
+  const restoredId = side === "right" ? urlId || draft?.stripId || "" : "";
+
   const [step, setStep] = useState(1);
   const [shootTab, setShootTab] = useState("shoot");
   const [styleTab, setStyleTab] = useState("design");
   const [mode, setMode] = useState("camera");
   const [facing, setFacing] = useState("user");
   const [mirror, setMirror] = useState(true);
-  const [fit, setFit] = useState("cover");
+  const [fit, setFit] = useState(draft?.fit === "contain" ? "contain" : "cover");
   const [reviewing, setReviewing] = useState(false);
-  const [design, setDesign] = useState(() => designFromTheme(getTheme(params.get("theme") || "").id, 3));
-  const [shots, setShots] = useState([null, null, null, null]);
-  const [active, setActive] = useState(0);
+  const [design, setDesign] = useState(
+    () => draft?.design || designFromTheme(getTheme(params.get("theme") || "").id, 3)
+  );
+  const [shots, setShots] = useState(() =>
+    Array.isArray(draft?.shots) && draft.shots.length === 4 ? draft.shots : [null, null, null, null]
+  );
+  const [active, setActive] = useState(() => (Number.isInteger(draft?.active) ? draft.active : 0));
   const [shotFlash, setShotFlash] = useState(null);
-  const [filterKey, setFilterKey] = useState("none");
+  const [filterKey, setFilterKey] = useState(() => (FILTERS[draft?.filterKey] ? draft.filterKey : "none"));
   const [guideOn, setGuideOn] = useState(false);
   const [pose, setPose] = useState("heart");
-  const [stickers, setStickers] = useState([]);
+  const [stickers, setStickers] = useState(() => (Array.isArray(draft?.stickers) ? draft.stickers : []));
   const [selected, setSelected] = useState(null);
   const [count, setCount] = useState(null);
   const [flash, setFlash] = useState(false);
@@ -151,8 +165,8 @@ export default function Booth({ side = "left" }) {
   const [camError, setCamError] = useState("");
   const [camTry, setCamTry] = useState(0);
   const [partner, setPartner] = useState(null);
-  const [stripId, setStripId] = useState(side === "right" ? urlId : "");
-  const [idInput, setIdInput] = useState(side === "right" ? urlId : "");
+  const [stripId, setStripId] = useState(restoredId);
+  const [idInput, setIdInput] = useState(restoredId);
   const [tries, setTries] = useState(0);
   const [loadState, setLoadState] = useState({ status: "idle", text: "" });
   const [saved, setSaved] = useState(null);
@@ -169,6 +183,9 @@ export default function Booth({ side = "left" }) {
   const previewRef = useRef(null);
   const outRef = useRef(null);
   const snapRef = useRef(null);
+  const draftRef = useRef(null);
+  const keepActive = useRef(!!draft);
+  const submitRef = useRef(false);
   const token = useRef(0);
 
   const css = FILTERS[filterKey].css;
@@ -181,6 +198,7 @@ export default function Booth({ side = "left" }) {
     height: `${(L.cellH / g.bh) * 100}%`,
   });
   const started = filled > 0 || !!saved || !!result;
+  const submitted = side === "left" ? !!saved : !!result;
 
   const say = (msg, kind = "info") => setToast({ id: Date.now() + Math.random(), msg, kind });
   const setLoad = (status, text) => setLoadState({ status, text });
@@ -192,8 +210,46 @@ export default function Booth({ side = "left" }) {
   }, [toast]);
 
   useEffect(() => {
+    if (draft?.shots?.some(Boolean)) say("Restored your unsaved photos.", "ok");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     setActive((a) => Math.min(a, frames - 1));
   }, [frames]);
+
+  // ---- Draft autosave (cleared once submitted or reset) ----
+  draftRef.current =
+    !saved && !result && (shots.some(Boolean) || stickers.length > 0)
+      ? { shots, active, design, filterKey, stickers, fit, stripId: side === "right" ? stripId : "" }
+      : null;
+
+  useEffect(() => {
+    if (saved || result || (!shots.some(Boolean) && stickers.length === 0)) {
+      clearDraft(side);
+      return;
+    }
+    const t = setTimeout(() => {
+      if (draftRef.current) saveDraft(side, draftRef.current);
+    }, 400);
+    return () => clearTimeout(t);
+  }, [shots, active, design, filterKey, stickers, fit, stripId, saved, result, side]);
+
+  // Flush right away when the page is hidden or closed (mobile refresh / app switch)
+  useEffect(() => {
+    const flush = () => {
+      if (draftRef.current) saveDraft(side, draftRef.current);
+    };
+    const onVis = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [side]);
 
   // Frames stay locked to Partner 1's strip once it's loaded
   const onDesign = (next) => {
@@ -217,7 +273,11 @@ export default function Booth({ side = "left" }) {
     }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamState("error");
-      setCamError("This browser can’t open the camera. Add photos from your device instead.");
+      setCamError(
+        isInAppBrowser()
+          ? "This in-app browser blocks the camera. Tap ••• and choose Open in Safari / Chrome, or add photos from your device."
+          : "This browser can’t open the camera. Add photos from your device instead."
+      );
       return;
     }
 
@@ -270,7 +330,8 @@ export default function Booth({ side = "left" }) {
     partnerRef.current = data;
     setPartner(data);
     setDesign((d) => ({ ...(data.design || d), frames: data.frames }));
-    setActive(0);
+    if (!keepActive.current) setActive(0);
+    keepActive.current = false;
     setReviewing(false);
     setResult(null);
     setLoad("ok", `Loaded ${data.id} · ${data.frames} frames`);
@@ -457,6 +518,7 @@ export default function Booth({ side = "left" }) {
     }, 1000);
   };
 
+  // Uploads are downscaled to max 1080px before cropping, so big phone photos stay light
   const onFiles = async (e) => {
     const files = [...e.target.files].slice(0, frames - active);
     e.target.value = "";
@@ -464,16 +526,15 @@ export default function Booth({ side = "left" }) {
     let i = active;
     let ok = 0;
     for (const f of files) {
-      const url = URL.createObjectURL(f);
       try {
-        const img = await loadImage(url);
-        arr[i] = cropToCell(img, img.naturalWidth, img.naturalHeight, false, fit);
+        const c = await fileToCanvas(f, 1080);
+        arr[i] = cropToCell(c, c.width, c.height, false, fit);
+        c.width = c.height = 0;
         i++;
         ok++;
       } catch {
         say("One file couldn’t be read. Try a JPG or PNG.", "error");
       }
-      URL.revokeObjectURL(url);
     }
     if (!ok) return;
     setShots(arr);
@@ -508,6 +569,8 @@ export default function Booth({ side = "left" }) {
     const unsaved = filled > 0 && !saved && !result;
     if (unsaved && !window.confirm("Start a new strip? This clears your current photos.")) return;
     clearInterval(timerRef.current);
+    clearDraft(side);
+    keepActive.current = false;
     setCount(null);
     setShots([null, null, null, null]);
     setActive(0);
@@ -532,8 +595,13 @@ export default function Booth({ side = "left" }) {
   };
 
   const finish = async () => {
+    if (submitRef.current) return; // double-tap / slow-network guard
+    if (side === "left" && saved) return say(`Already saved as ${saved.id}.`);
+    if (side === "right" && result) return say("This strip is already completed.");
     if (filled < frames) return say(`Fill every frame first (${filled}/${frames}).`, "error");
     if (side === "right" && !partner) return say("Load Partner 1’s Strip ID first.", "error");
+
+    submitRef.current = true;
     setBusy(true);
     setSelected(null);
     try {
@@ -550,7 +618,8 @@ export default function Booth({ side = "left" }) {
         const { data, cloud } = await createHalf({
           v: 2,
           frames,
-          img: canvas.toDataURL("image/jpeg", 0.85),
+          // full strip height is kept (maxSide 4000); only the quality is compressed
+          img: compressCanvas(canvas, { maxSide: 4000, quality: 0.82, type: "image/jpeg" }),
           stickers,
           design,
           createdAt: Date.now(),
@@ -566,6 +635,7 @@ export default function Booth({ side = "left" }) {
         setStripId(data.id);
         setSaved(data);
         setP1Done(false);
+        clearDraft(side);
         track("partner1_strip_created", { frames, theme: design.themeId, pattern: design.pattern, cloud });
         say(
           cloud
@@ -617,6 +687,7 @@ export default function Booth({ side = "left" }) {
           inVault,
           cloudState,
         });
+        clearDraft(side);
         track("partner2_strip_completed", { frames, theme: design.themeId, pattern: design.pattern, sync: cloudState });
         say(cloudState === "shared" ? "Strip saved for both of you." : "Strip ready.", "ok");
       }
@@ -624,23 +695,32 @@ export default function Booth({ side = "left" }) {
       console.error(err);
       say(err?.message || "Something went wrong while rendering.", "error");
     } finally {
+      submitRef.current = false;
       setBusy(false);
     }
   };
 
-  const shareStory = async () => {
-    const file = new File([result.storyBlob], `story-${stripId}.png`, { type: "image/png" });
-    if (navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: "Our HalfFrame strip" });
-        track("story_exported", { source: "booth", method: "share" });
-      } catch {
-        /* cancelled */
-      }
-    } else say("Sharing isn’t supported here. Use Download.");
+  // Native share sheet with files; falls back to a normal download
+  const shareFile = async (kind) => {
+    const blob = kind === "strip" ? result.stripBlob : result.storyBlob;
+    const name = `${kind}-${stripId}.png`;
+    const r = await shareImage(blob, name, kind === "strip" ? "My HalfFrame strip" : "My HalfFrame Story");
+    if (r === "shared") track(`${kind}_exported`, { source: "booth", method: "share" });
+    if (r === "downloaded") {
+      say("Sharing isn’t available here, so it was downloaded instead.");
+      track(`${kind}_exported`, { source: "booth", method: "download" });
+    }
   };
 
-  const finishLabel = busy ? "Rendering…" : side === "left" ? "Save half & get Strip ID" : "Build strip & Story";
+  const finishLabel = busy
+    ? "Saving…"
+    : side === "left"
+    ? saved
+      ? "✓ Half saved"
+      : "Save half & get Strip ID"
+    : result
+    ? "✓ Strip completed"
+    : "Build strip & Story";
 
   const syncNote = {
     shared: "Saved for both partners. Partner 1 will see it in their Vault.",
@@ -886,7 +966,7 @@ export default function Booth({ side = "left" }) {
             </div>
           </div>
           <p className="mt-2 text-center text-xs text-cream/50">
-            {frames} frames · tap any slot to retake · pattern shows live
+            {frames} frames · tap any slot to retake · progress autosaves
           </p>
         </section>
 
@@ -1070,8 +1150,13 @@ export default function Booth({ side = "left" }) {
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <Pill onClick={() => goStep(2)}>← Back</Pill>
-                <button type="button" onClick={finish} disabled={busy} className="shutter-btn min-h-11 px-8 py-3 font-bold disabled:opacity-60">
+                <Pill onClick={() => goStep(2)} disabled={busy}>← Back</Pill>
+                <button
+                  type="button"
+                  onClick={finish}
+                  disabled={busy || submitted}
+                  className="shutter-btn min-h-11 px-8 py-3 font-bold disabled:opacity-60"
+                >
                   {finishLabel}
                 </button>
               </div>
@@ -1109,16 +1194,17 @@ export default function Booth({ side = "left" }) {
                       <div>
                         <Label>Strip</Label>
                         <img src={result.stripUrl} alt="Combined strip" className="max-h-[420px] rounded-xl shadow-2xl" />
-                        <div className="mt-3">
+                        <div className="mt-3 flex flex-wrap gap-2">
                           <Pill
                             active
                             onClick={() => {
                               downloadBlob(result.stripBlob, `strip-${stripId}.png`);
-                              track("strip_exported", { source: "booth" });
+                              track("strip_exported", { source: "booth", method: "download" });
                             }}
                           >
                             Download strip
                           </Pill>
+                          <Pill onClick={() => shareFile("strip")}>Share Image</Pill>
                         </div>
                       </div>
                       <div>
@@ -1134,7 +1220,7 @@ export default function Booth({ side = "left" }) {
                           >
                             Download
                           </Pill>
-                          <Pill onClick={shareStory}>Share</Pill>
+                          <Pill onClick={() => shareFile("story")}>Share Image</Pill>
                         </div>
                       </div>
                     </div>
