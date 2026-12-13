@@ -23,19 +23,11 @@ import {
 } from "../utils/vaultStorage.js";
 import { syncWaiting } from "../utils/vaultSync.js";
 import { compressCanvas, fileToCanvas } from "../utils/imageTools.js";
+import { PHOTO_FILTERS, FILTER_IDS, normalizeFilterId, getCssFilter } from "../utils/filters.js";
 import { loadDraft, saveDraft, clearDraft } from "../utils/draft.js";
 import { shareImage } from "../utils/shareImage.js";
 import { isInAppBrowser } from "../utils/inApp.js";
 import { track } from "../utils/analytics.js";
-
-const FILTERS = {
-  none: { label: "Original", css: "none" },
-  frost: { label: "Frost", css: "brightness(1.08) contrast(1.05) saturate(0.85) sepia(0.25) hue-rotate(150deg)" },
-  rose: { label: "Rosy", css: "saturate(1.3) hue-rotate(-12deg) brightness(1.06)" },
-  cocoa: { label: "Cocoa", css: "sepia(0.4) saturate(1.2) contrast(1.05)" },
-  film: { label: "Film", css: "sepia(0.5) contrast(1.1) saturate(0.9) brightness(0.95)" },
-  noir: { label: "Noir", css: "grayscale(1) contrast(1.15)" },
-};
 
 const STEPS = [
   [1, "Shoot Frames"],
@@ -154,7 +146,7 @@ export default function Booth({ side = "left" }) {
   );
   const [active, setActive] = useState(() => (Number.isInteger(draft?.active) ? draft.active : 0));
   const [shotFlash, setShotFlash] = useState(null);
-  const [filterKey, setFilterKey] = useState(() => (FILTERS[draft?.filterKey] ? draft.filterKey : "none"));
+  const [filterKey, setFilterKey] = useState(() => normalizeFilterId(draft?.filterKey));
   const [guideOn, setGuideOn] = useState(false);
   const [pose, setPose] = useState("heart");
   const [stickers, setStickers] = useState(() => (Array.isArray(draft?.stickers) ? draft.stickers : []));
@@ -188,7 +180,7 @@ export default function Booth({ side = "left" }) {
   const submitRef = useRef(false);
   const token = useRef(0);
 
-  const css = FILTERS[filterKey].css;
+  const css = getCssFilter(filterKey);
   const frames = design.frames;
   const filled = shots.slice(0, frames).filter(Boolean).length;
   const g = getLayout(frames, getTheme(design.themeId));
@@ -330,6 +322,7 @@ export default function Booth({ side = "left" }) {
     partnerRef.current = data;
     setPartner(data);
     setDesign((d) => ({ ...(data.design || d), frames: data.frames }));
+    if (!draft?.filterKey && data.filterKey) setFilterKey(normalizeFilterId(data.filterKey));
     if (!keepActive.current) setActive(0);
     keepActive.current = false;
     setReviewing(false);
@@ -385,12 +378,12 @@ export default function Booth({ side = "left" }) {
     };
   }, [side, stripId, tries]);
 
-  // Live canvas preview (renders the active pattern; my stickers are shown by the draggable overlay)
+  // Live canvas preview (filter is applied while photos are drawn; my stickers are shown by the draggable overlay)
   useEffect(() => {
     const mine = ++token.current;
     const t = setTimeout(async () => {
       try {
-        const { canvas } = await buildHalf({ shots, frames, filterCss: css, themeId: design.themeId, tag });
+        const { canvas } = await buildHalf({ shots, frames, filterId: filterKey, themeId: design.themeId, tag });
         const me = { src: canvas, stickers: [] };
         const other = partner ? { src: partner.img, stickers: partner.stickers || [] } : null;
         const out = await renderStripCanvas({
@@ -410,7 +403,7 @@ export default function Booth({ side = "left" }) {
       }
     }, 100);
     return () => clearTimeout(t);
-  }, [shots, frames, css, design, partner, stripId, side, tag]);
+  }, [shots, frames, filterKey, design, partner, stripId, side, tag]);
 
   // Partner 1: watch for Partner 2 finishing
   useEffect(() => {
@@ -608,7 +601,7 @@ export default function Booth({ side = "left" }) {
       const { canvas, filterSupported } = await buildHalf({
         shots,
         frames,
-        filterCss: css,
+        filterId: filterKey,
         themeId: design.themeId,
         tag,
       });
@@ -621,6 +614,7 @@ export default function Booth({ side = "left" }) {
           // full strip height is kept (maxSide 4000); only the quality is compressed
           img: compressCanvas(canvas, { maxSide: 4000, quality: 0.82, type: "image/jpeg" }),
           stickers,
+          filterKey,
           design,
           createdAt: Date.now(),
         });
@@ -1106,9 +1100,9 @@ export default function Booth({ side = "left" }) {
                 <div>
                   <Label>Photo filter</Label>
                   <div className="flex flex-wrap gap-2">
-                    {Object.entries(FILTERS).map(([key, f]) => (
+                    {FILTER_IDS.map((key) => (
                       <Pill key={key} active={filterKey === key} onClick={() => setFilterKey(key)}>
-                        {f.label}
+                        {PHOTO_FILTERS[key].label}
                       </Pill>
                     ))}
                   </div>
@@ -1146,6 +1140,7 @@ export default function Booth({ side = "left" }) {
                   </li>
                   {side === "right" && <li>{partner ? "✓" : "○"} Partner 1’s half {partner ? partner.id : "not loaded"}</li>}
                   <li>✓ Theme: {getTheme(design.themeId).name}</li>
+                  <li>✓ Filter: {PHOTO_FILTERS[filterKey].label}</li>
                 </ul>
               </div>
 

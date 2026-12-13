@@ -1,3 +1,4 @@
+import { drawFiltered } from "./filters.js";
 import { getTheme } from "../data/stripThemes.js";
 
 export const L = { cellW: 480, cellH: 600, gap: 16, M: 56, T: 56, bandB: 36, foot: 214, nordic: 56 };
@@ -71,18 +72,15 @@ export function getLayout(frames, theme) {
 }
 
 /* ---------- one partner's vertical half (photos + filter only; stickers stay separate) ---------- */
-export async function buildHalf({ shots, frames, filterCss = "none", themeId, tag = "" }) {
+export async function buildHalf({ shots, frames, filterId = "original", themeId, tag = "" }) {
   const th = getTheme(themeId);
   const c = mk(L.cellW, frames * L.cellH + (frames - 1) * L.gap);
   const ctx = c.getContext("2d");
-  const canFilter = "filter" in ctx;
   for (let i = 0; i < frames; i++) {
     const y = i * (L.cellH + L.gap);
     const img = shots[i] ? await loadImg(shots[i]) : null;
     if (img) {
-      ctx.filter = canFilter ? filterCss : "none";
-      ctx.drawImage(img, 0, y, L.cellW, L.cellH);
-      ctx.filter = "none";
+      drawFiltered(ctx, img, 0, y, L.cellW, L.cellH, filterId);
     } else {
       ctx.fillStyle = th.photoBg;
       ctx.fillRect(0, y, L.cellW, L.cellH);
@@ -93,7 +91,7 @@ export async function buildHalf({ shots, frames, filterCss = "none", themeId, ta
       ctx.fillText(`${tag ? tag + " " : ""}#${i + 1}`, L.cellW / 2, y + L.cellH / 2);
     }
   }
-  return { canvas: c, filterSupported: canFilter || filterCss === "none" };
+  return { canvas: c, filterSupported: true };
 }
 
 /* ---------- decorations ---------- */
