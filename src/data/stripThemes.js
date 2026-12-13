@@ -23,7 +23,7 @@ export const THEMES = {
   "classic-cream": {
     id: "classic-cream", name: "Classic Cream",
     bg: "#FBF6EE", ink: "#19131C", border: "#FF5D73", accent2: "#19131C", photoBg: "#261C2B",
-    caption: "Two halves, one winter",
+    caption: "Two halves, one frame",
     defaults: { pattern: "none", seam: "thin-line", bgMode: "original", rounded: false },
     extras: { grain: true, ticket: true, frame: "ring" },
   },

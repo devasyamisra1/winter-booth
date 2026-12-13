@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import PoseOverlay, { POSE_LIST, poseInfo } from "../components/PoseOverlay.jsx";
 import PoseRefs from "../components/PoseRefs.jsx";
+import ShareCard from "../components/ShareCard.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 import StickerLayer, { STICKER_PALETTE } from "../components/StickerLayer.jsx";
 import StripCustomizer, { Pill, Label } from "../components/StripCustomizer.jsx";
 import { designFromTheme, getTheme } from "../data/stripThemes.js";
 import { L, getLayout, buildHalf, renderStripCanvas, exportStripAndStory } from "../utils/renderStripCanvas.js";
 import { CELL_W, CELL_H, loadImage, downloadHalfFile, readHalfFile } from "../utils/stripExporter.js";
-import { ID_RE, normalizeId, sanitizeTyping, partnerLink, copyText } from "../utils/stripId.js";
+import { ID_RE, normalizeId, sanitizeTyping, copyText } from "../utils/stripId.js";
 import { createHalf, fetchHalf, completeStrip } from "../utils/stripStorage.js";
 import {
   canvasToBlob,
@@ -19,7 +20,6 @@ import {
   trackWaiting,
   listCompleted,
   downloadBlob,
-  timeLeft,
 } from "../utils/vaultStorage.js";
 import { syncWaiting } from "../utils/vaultSync.js";
 import { track } from "../utils/analytics.js";
@@ -48,12 +48,12 @@ const CHIP = {
 function camMessage(err) {
   const n = err?.name || "";
   if (n === "NotAllowedError" || n === "SecurityError" || n === "PermissionDeniedError")
-    return "Camera access is blocked. Allow it in your browser's site settings, or add photos from your device.";
+    return "Camera access is blocked. Allow it in your browser’s site settings, or add photos from your device.";
   if (n === "NotFoundError" || n === "DevicesNotFoundError" || n === "OverconstrainedError")
     return "No camera was found on this device.";
   if (n === "NotReadableError" || n === "AbortError")
     return "Your camera is busy in another app. Close it and retry, or add photos from your device.";
-  return "The camera couldn't start.";
+  return "The camera couldn’t start.";
 }
 
 // Crop (cover) or letterbox (contain) any image/video into one 4:5 cell.
@@ -124,7 +124,7 @@ function ShotBadge({ filled, total }) {
 
 export default function Booth({ side = "left" }) {
   const [params, setParams] = useSearchParams();
-  const urlId = normalizeId(params.get("id") || params.get("join") || "");
+  const urlId = normalizeId(params.get("join") || params.get("id") || "");
   const tag = side === "left" ? "P1" : "P2";
   const who = side === "left" ? "partner1" : "partner2";
 
@@ -136,7 +136,7 @@ export default function Booth({ side = "left" }) {
   const [mirror, setMirror] = useState(true);
   const [fit, setFit] = useState("cover");
   const [reviewing, setReviewing] = useState(false);
-  const [design, setDesign] = useState(() => designFromTheme("classic-cream", 3));
+  const [design, setDesign] = useState(() => designFromTheme(getTheme(params.get("theme") || "").id, 3));
   const [shots, setShots] = useState([null, null, null, null]);
   const [active, setActive] = useState(0);
   const [shotFlash, setShotFlash] = useState(null);
@@ -180,7 +180,6 @@ export default function Booth({ side = "left" }) {
     top: `${((i * (L.cellH + L.gap)) / g.bh) * 100}%`,
     height: `${(L.cellH / g.bh) * 100}%`,
   });
-  const canShare = typeof navigator !== "undefined" && !!navigator.share;
   const started = filled > 0 || !!saved || !!result;
 
   const say = (msg, kind = "info") => setToast({ id: Date.now() + Math.random(), msg, kind });
@@ -218,7 +217,7 @@ export default function Booth({ side = "left" }) {
     }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamState("error");
-      setCamError("This browser can't open the camera. Add photos from your device instead.");
+      setCamError("This browser can’t open the camera. Add photos from your device instead.");
       return;
     }
 
@@ -275,7 +274,7 @@ export default function Booth({ side = "left" }) {
     setReviewing(false);
     setResult(null);
     setLoad("ok", `Loaded ${data.id} · ${data.frames} frames`);
-    say(`Loaded Partner 1's half (${data.id})`, "ok");
+    say(`Loaded Partner 1’s half (${data.id})`, "ok");
     track("partner2_strip_loaded", { frames: data.frames, source });
   };
 
@@ -284,35 +283,41 @@ export default function Booth({ side = "left" }) {
     partnerRef.current = null;
   };
 
-  // Partner 2: auto-load Partner 1's half from the link or the typed ID
+  // Partner 2: auto-load Partner 1's half from the link or the typed ID (HALF- or older WNTR-)
   useEffect(() => {
     if (side !== "right" || !stripId) return;
     if (partnerRef.current?.id === stripId) return;
     if (!ID_RE.test(stripId)) {
       clearPartner();
-      setLoad("error", "Strip IDs look like WNTR-K7M2QX");
+      setLoad("error", "Strip IDs look like HALF-K7M2QX");
       return;
     }
     let cancelled = false;
     setLoad("loading", `Loading ${stripId}…`);
     fetchHalf(stripId)
-      .then(({ status, data }) => {
+      .then(({ status, data, id: realId }) => {
         if (cancelled) return;
-        if (status === "waiting" && data) return adoptPartner(data, urlId && urlId === stripId ? "link" : "typed");
+        if (status === "waiting" && data) {
+          if (realId && realId !== stripId) {
+            setStripId(realId);
+            setIdInput(realId);
+          }
+          return adoptPartner(data, urlId && urlId === stripId ? "link" : "typed");
+        }
         clearPartner();
         const msg =
           status === "expired"
-            ? `${stripId} has expired (strips last 3 days). Ask Partner 1 to save a new one.`
+            ? `${stripId} has expired (unfinished halves last 3 days). Ask Partner 1 to save a new one.`
             : status === "completed"
-            ? `${stripId} is already completed. Find it in your Vault.`
+            ? `${stripId} is already completed. If it’s yours, find it in your Vault.`
             : `No strip found for ${stripId}. Check the ID or link.`;
         setLoad("error", msg);
         say(msg, "error");
       })
       .catch(() => {
         if (cancelled) return;
-        setLoad("error", "Couldn't reach the server");
-        say("Couldn't reach the server. Check your connection and press Load.", "error");
+        setLoad("error", "Couldn’t reach the server");
+        say("Couldn’t reach the server. Check your connection and press Load.", "error");
       });
     return () => {
       cancelled = true;
@@ -381,7 +386,7 @@ export default function Booth({ side = "left" }) {
       setIdInput(data.id);
     } catch {
       setLoad("error", "Not a valid half file");
-      say("That isn't a valid half file.", "error");
+      say("That isn’t a valid half file.", "error");
     }
   };
 
@@ -466,7 +471,7 @@ export default function Booth({ side = "left" }) {
         i++;
         ok++;
       } catch {
-        say("One file couldn't be read. Try a JPG or PNG.", "error");
+        say("One file couldn’t be read. Try a JPG or PNG.", "error");
       }
       URL.revokeObjectURL(url);
     }
@@ -495,15 +500,7 @@ export default function Booth({ side = "left" }) {
 
   const copy = async (text, label) => {
     const ok = await copyText(text);
-    say(ok ? `${label} copied` : "Couldn't copy. Select and copy manually.", ok ? "ok" : "error");
-  };
-
-  const shareLink = async (id) => {
-    try {
-      await navigator.share({ title: "Finish our winter strip", text: `Join my photo strip ${id}`, url: partnerLink(id) });
-    } catch {
-      /* cancelled */
-    }
+    say(ok ? `${label} copied` : "Couldn’t copy. Select and copy manually.", ok ? "ok" : "error");
   };
 
   // Start a fresh run (keeps your style on Partner 1; Partner 2 loads a new Strip ID)
@@ -536,7 +533,7 @@ export default function Booth({ side = "left" }) {
 
   const finish = async () => {
     if (filled < frames) return say(`Fill every frame first (${filled}/${frames}).`, "error");
-    if (side === "right" && !partner) return say("Load Partner 1's Strip ID first.", "error");
+    if (side === "right" && !partner) return say("Load Partner 1’s Strip ID first.", "error");
     setBusy(true);
     setSelected(null);
     try {
@@ -572,7 +569,7 @@ export default function Booth({ side = "left" }) {
         track("partner1_strip_created", { frames, theme: design.themeId, pattern: design.pattern, cloud });
         say(
           cloud
-            ? `Saved ${data.id}. Send Partner 2 the link below.${warn}`
+            ? `Saved ${data.id}. Send Partner 2 the message below.${warn}`
             : `Saved ${data.id} on this browser only (cloud not connected).${warn}`,
           cloud ? "ok" : "info"
         );
@@ -603,12 +600,13 @@ export default function Booth({ side = "left" }) {
           cloudState = "error";
         }
 
-        let rec = null;
+        let inVault = false;
         try {
-          rec = await saveCompleted({ id: stripId, frames, themeId: design.themeId, stripBlob, storyBlob, thumbBlob, role: "p2" });
+          await saveCompleted({ id: stripId, frames, themeId: design.themeId, stripBlob, storyBlob, thumbBlob, role: "p2" });
+          inVault = true;
         } catch (err) {
           console.error(err);
-          say("Couldn't save to the Vault (storage blocked). Download your files now.", "error");
+          say("Couldn’t save to the Vault (storage blocked). Download your files now.", "error");
         }
 
         setResult({
@@ -616,7 +614,7 @@ export default function Booth({ side = "left" }) {
           storyBlob,
           stripUrl: URL.createObjectURL(stripBlob),
           storyUrl: URL.createObjectURL(storyBlob),
-          expiresAt: rec?.expiresAt || null,
+          inVault,
           cloudState,
         });
         track("partner2_strip_completed", { frames, theme: design.themeId, pattern: design.pattern, sync: cloudState });
@@ -634,12 +632,12 @@ export default function Booth({ side = "left" }) {
     const file = new File([result.storyBlob], `story-${stripId}.png`, { type: "image/png" });
     if (navigator.canShare?.({ files: [file] })) {
       try {
-        await navigator.share({ files: [file], title: "Our winter strip" });
+        await navigator.share({ files: [file], title: "Our HalfFrame strip" });
         track("story_exported", { source: "booth", method: "share" });
       } catch {
         /* cancelled */
       }
-    } else say("Sharing isn't supported here. Use Download.");
+    } else say("Sharing isn’t supported here. Use Download.");
   };
 
   const finishLabel = busy ? "Rendering…" : side === "left" ? "Save half & get Strip ID" : "Build strip & Story";
@@ -648,9 +646,9 @@ export default function Booth({ side = "left" }) {
     shared: "Saved for both partners. Partner 1 will see it in their Vault.",
     local: "Saved on this device only (cloud not connected). Send Partner 1 the downloads.",
     already: "This strip was already completed elsewhere. A copy is saved here.",
-    expired: "Partner 1's half expired online. Saved here only. Send Partner 1 the downloads.",
-    missing: "No online copy of Partner 1's half. Saved here only. Send Partner 1 the downloads.",
-    error: "Couldn't sync to Partner 1. Saved here. Send them the downloads.",
+    expired: "Partner 1’s half expired online. Saved here only. Send Partner 1 the downloads.",
+    missing: "No online copy of Partner 1’s half. Saved here only. Send Partner 1 the downloads.",
+    error: "Couldn’t sync to Partner 1. Saved here. Send them the downloads.",
     toolarge: "Too large to sync to Partner 1. Saved here. Send them the downloads.",
   };
 
@@ -697,7 +695,7 @@ export default function Booth({ side = "left" }) {
                 e.preventDefault();
                 const id = normalizeId(idInput);
                 setIdInput(id);
-                if (!ID_RE.test(id)) return setLoad("error", "Strip IDs look like WNTR-K7M2QX");
+                if (!ID_RE.test(id)) return setLoad("error", "Strip IDs look like HALF-K7M2QX");
                 if (id === partnerRef.current?.id) return say(`${id} is already loaded`);
                 setStripId(id);
                 setTries((t) => t + 1);
@@ -707,7 +705,7 @@ export default function Booth({ side = "left" }) {
               <input
                 value={idInput}
                 onChange={(e) => setIdInput(sanitizeTyping(e.target.value))}
-                placeholder="WNTR-K7M2QX"
+                placeholder="HALF-K7M2QX"
                 aria-label="Strip ID"
                 autoCapitalize="characters"
                 autoComplete="off"
@@ -1066,7 +1064,7 @@ export default function Booth({ side = "left" }) {
                   <li className="flex items-center gap-2">
                     {filled === frames ? "✓" : "○"} <ShotBadge filled={filled} total={frames} />
                   </li>
-                  {side === "right" && <li>{partner ? "✓" : "○"} Partner 1's half {partner ? partner.id : "not loaded"}</li>}
+                  {side === "right" && <li>{partner ? "✓" : "○"} Partner 1’s half {partner ? partner.id : "not loaded"}</li>}
                   <li>✓ Theme: {getTheme(design.themeId).name}</li>
                 </ul>
               </div>
@@ -1080,28 +1078,27 @@ export default function Booth({ side = "left" }) {
 
               <div ref={outRef}>
                 {side === "left" && saved && (
-                  <div className="space-y-3 rounded-2xl border border-frost/40 bg-plum p-4 animate-fade-up">
-                    <StatusBadge done={p1Done} />
-                    <div className="flex flex-wrap items-center gap-3">
-                      <div>
-                        <p className="text-xs font-bold uppercase tracking-widest text-frost">Your Strip ID</p>
-                        <p className="font-display text-4xl font-extrabold text-coral">{saved.id}</p>
+                  <div className="space-y-4 animate-fade-up">
+                    <div className="space-y-3 rounded-2xl border border-frost/40 bg-plum p-4">
+                      <StatusBadge done={p1Done} />
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-widest text-frost">Your Strip ID</p>
+                          <p className="font-display text-4xl font-extrabold text-coral">{saved.id}</p>
+                        </div>
+                        <Pill onClick={() => copy(saved.id, "ID")}>Copy ID</Pill>
+                        <Pill onClick={() => downloadHalfFile(saved.id, saved)}>Half file</Pill>
                       </div>
-                      <Pill onClick={() => copy(saved.id, "ID")}>Copy ID</Pill>
+                      <p className="text-sm text-cream/70">
+                        {p1Done ? (
+                          <>Done! Open your <Link to="/vault" className="font-bold text-frost underline">Vault</Link>.</>
+                        ) : (
+                          <>It appears in your <Link to="/vault" className="font-bold text-frost underline">Vault</Link> as Completed once Partner 2 finishes. Unfinished halves expire after 3 days.</>
+                        )}
+                      </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Pill active onClick={() => copy(partnerLink(saved.id), "Partner 2 link")}>Copy Partner 2 Link</Pill>
-                      {canShare && <Pill onClick={() => shareLink(saved.id)}>Share…</Pill>}
-                      <Pill onClick={() => downloadHalfFile(saved.id, saved)}>Half file</Pill>
-                    </div>
-                    <p className="break-all text-xs text-cream/60">{partnerLink(saved.id)}</p>
-                    <p className="text-sm text-cream/70">
-                      {p1Done ? (
-                        <>Done! Open your <Link to="/vault" className="font-bold text-frost underline">Vault</Link>.</>
-                      ) : (
-                        <>Partner 2 opens the link and the strip loads automatically. It appears in your <Link to="/vault" className="font-bold text-frost underline">Vault</Link> once they finish.</>
-                      )}
-                    </p>
+
+                    <ShareCard id={saved.id} />
                   </div>
                 )}
 
@@ -1143,9 +1140,9 @@ export default function Booth({ side = "left" }) {
                     </div>
                     <p className="rounded-xl bg-plum p-3 text-sm text-cream/70">
                       {syncNote[result.cloudState] || syncNote.error}{" "}
-                      {result.expiresAt ? (
+                      {result.inVault ? (
                         <>
-                          In your <Link to="/vault" className="font-bold text-frost underline">Vault</Link> · {timeLeft(result.expiresAt)}.
+                          Saved in your <Link to="/vault" className="font-bold text-frost underline">Vault</Link> until you delete it.
                         </>
                       ) : (
                         "Not saved to the Vault. Download your files now."

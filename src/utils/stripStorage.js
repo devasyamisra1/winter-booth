@@ -1,9 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
-import { generateStripId } from "./stripId.js";
+import { generateStripId, altId } from "./stripId.js";
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
-const TTL = 72 * 60 * 60 * 1000;
+const TTL = 72 * 60 * 60 * 1000; // unfinished halves only
 
 export const cloudEnabled = Boolean(url && key);
 const sb = cloudEnabled ? createClient(url, key, { auth: { persistSession: false } }) : null;
@@ -61,8 +61,7 @@ export async function fetchStatus(id) {
   return { state: "waiting" };
 }
 
-// -> { status, data }  (data only when status === "waiting")
-export async function fetchHalf(id) {
+async function tryOne(id) {
   const st = await fetchStatus(id);
   if (st.state !== "waiting") return { status: st.state, data: null };
   if (cloudEnabled) {
@@ -74,8 +73,19 @@ export async function fetchHalf(id) {
   return data ? { status: "waiting", data } : { status: "missing", data: null };
 }
 
-// payload = { frames, themeId, strip: jpegDataUrl, story: jpegDataUrl }
-// -> { ok, reason?, completed_at? }
+// -> { status, data, id }  (id = the ID that actually matched, HALF- or legacy WNTR-)
+export async function fetchHalf(id) {
+  const first = await tryOne(id);
+  if (first.status !== "missing") return { ...first, id };
+  const alt = altId(id);
+  if (alt) {
+    const second = await tryOne(alt);
+    if (second.status !== "missing") return { ...second, id: alt };
+  }
+  return { ...first, id };
+}
+
+// payload = { frames, themeId, strip: jpegDataUrl, story: jpegDataUrl } -> { ok, reason?, completed_at? }
 export async function completeStrip(id, payload) {
   if (!cloudEnabled) return { ok: false, reason: "local" };
   const { data, error } = await sb.rpc("complete_strip", { p_id: id, p_completed: payload });

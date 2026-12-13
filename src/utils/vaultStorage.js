@@ -1,7 +1,7 @@
-const DB_NAME = "frostedbooth";
+const DB_NAME = "frostedbooth"; // keep the name so existing saved strips still load
 const STORE = "vault";
 const WAIT_KEY = "fb:waiting";
-export const RETENTION_MS = 72 * 60 * 60 * 1000;
+export const DRAFT_MS = 72 * 60 * 60 * 1000; // unfinished halves only
 
 const open = () =>
   new Promise((resolve, reject) => {
@@ -66,7 +66,7 @@ export async function thumbFromBlob(blob, width = 260) {
   }
 }
 
-/* ---------- completed strips (IndexedDB) ---------- */
+/* ---------- completed strips (IndexedDB, kept until the user deletes them) ---------- */
 export async function saveCompleted({
   id,
   frames,
@@ -76,7 +76,6 @@ export async function saveCompleted({
   thumbBlob,
   role = "p2",
   createdAt = Date.now(),
-  expiresAt,
 }) {
   const rec = {
     key: id,
@@ -85,7 +84,6 @@ export async function saveCompleted({
     themeId,
     role,
     createdAt,
-    expiresAt: expiresAt ?? createdAt + RETENTION_MS,
     strip: stripBlob,
     story: storyBlob,
     thumb: thumbBlob,
@@ -101,24 +99,15 @@ export async function saveCompleted({
   return rec;
 }
 
-// Non-expired strips, newest first. Expired ones are deleted.
+// Every completed strip, newest first. Nothing is auto-deleted (older records' expiry is ignored).
 export async function listCompleted() {
   const db = await open();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE, "readwrite");
-    const store = t.objectStore(STORE);
-    const req = store.getAll();
-    const live = [];
-    req.onsuccess = () => {
-      const now = Date.now();
-      for (const r of req.result) {
-        if (r.expiresAt <= now) store.delete(r.key);
-        else live.push(r);
-      }
-    };
+    const t = db.transaction(STORE, "readonly");
+    const req = t.objectStore(STORE).getAll();
     t.oncomplete = () => {
       db.close();
-      resolve(live.sort((a, b) => b.createdAt - a.createdAt));
+      resolve(req.result.sort((a, b) => b.createdAt - a.createdAt));
     };
     t.onerror = t.onabort = () => {
       db.close();
@@ -137,7 +126,7 @@ export async function removeCompleted(key) {
   }).finally(() => db.close());
 }
 
-/* ---------- strips waiting for Partner 2 (localStorage) ---------- */
+/* ---------- Partner 1 drafts waiting for Partner 2 (localStorage, expire after 72 h) ---------- */
 const readWaiting = () => {
   try {
     return JSON.parse(localStorage.getItem(WAIT_KEY) || "[]");
@@ -157,7 +146,7 @@ const writeWaiting = (list) => {
 export function trackWaiting(item) {
   const createdAt = item.createdAt || Date.now();
   const list = readWaiting().filter((w) => w.id !== item.id);
-  list.unshift({ ...item, createdAt, expiresAt: createdAt + RETENTION_MS });
+  list.unshift({ ...item, createdAt, expiresAt: createdAt + DRAFT_MS });
   writeWaiting(list.slice(0, 20));
 }
 

@@ -39,7 +39,7 @@ export default function Vault() {
     try {
       setItems(await listCompleted());
     } catch {
-      setError("Couldn't open saved strips. Is private browsing on?");
+      setError("Couldn’t open saved strips. Is private browsing on?");
       setItems([]);
     }
     setWaiting(listWaiting());
@@ -67,7 +67,7 @@ export default function Vault() {
     return () => Object.values(map).forEach((u) => URL.revokeObjectURL(u));
   }, [items]);
 
-  const live = (items || []).filter((i) => i.expiresAt > now);
+  const done = items || [];
 
   const sample = async () => {
     setBusy(true);
@@ -76,21 +76,24 @@ export default function Vault() {
       await refresh();
     } catch (e) {
       console.error(e);
-      setError("Couldn't build the sample strip.");
+      setError("Couldn’t build the sample strip.");
     } finally {
       setBusy(false);
     }
   };
 
-  const copy = async (text, label) => say((await copyText(text)) ? `${label} copied` : "Couldn't copy. Select and copy manually.");
+  const copy = async (text, label) => say((await copyText(text)) ? `${label} copied` : "Couldn’t copy. Select and copy manually.");
 
   const share = async (id) => {
     try {
-      await navigator.share({ title: "Finish our winter strip", text: `Join my photo strip ${id}`, url: partnerLink(id) });
+      await navigator.share({ title: "HalfFrame", text: `Shoot your half of our photo strip ${id}`, url: partnerLink(id) });
     } catch {
       /* cancelled */
     }
   };
+
+  const roleText = (r) =>
+    r === "p1" ? "Finished by Partner 2" : r === "p2" ? "You completed this" : r === "sample" ? "Sample strip" : "";
 
   return (
     <main className="mx-auto min-h-dvh max-w-6xl px-4 pb-16 pt-10 sm:px-6">
@@ -100,7 +103,7 @@ export default function Vault() {
           Strip <span className="text-coral">Vault</span>
         </h1>
         <p className="mt-2 max-w-xl text-cream/70">
-          Strips stay here for 3 days. Completed ones show up for both partners. Download anything you want to keep.
+          Completed strips stay here for both partners until you delete them. Unfinished halves wait for Partner 2 for 3 days.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Link to="/start" className="shutter-btn inline-flex min-h-11 items-center px-5 py-2 text-sm font-bold">
@@ -110,7 +113,7 @@ export default function Vault() {
             to="/complete"
             className="inline-flex min-h-11 items-center rounded-full border border-cream/25 px-5 py-2 text-sm font-bold text-cream transition hover:bg-cream/10"
           >
-            Complete a friend's strip
+            Complete a friend’s strip
           </Link>
         </div>
         {note && <p role="status" className="toast mt-3 inline-block rounded-full bg-frost px-4 py-1.5 text-sm font-bold text-plum">{note}</p>}
@@ -119,9 +122,9 @@ export default function Vault() {
       <aside className="mb-8 rounded-2xl border border-frost/25 bg-plum-soft p-4 text-sm text-cream/80 animate-fade-up">
         <p className="font-bold text-frost">🔒 How your strips are stored</p>
         <ul className="mt-2 list-disc space-y-1 pl-5">
-          <li>Partner 1's half is saved in a shared database so Partner 2 can open it on any device. Anyone with the Strip ID or link can open that half, so only share it with your partner.</li>
-          <li>Finished strips are saved in this browser's Vault. When you're online, a smaller copy is shared so Partner 1 gets it too.</li>
-          <li>Everything auto-expires after 3 days: Vault items are removed and shared copies stop loading. You can also delete anytime.</li>
+          <li>Partner 1’s unfinished half is saved in a shared database so Partner 2 can open it on any device. It expires after 3 days. Anyone with the Strip ID or link can open it, so only share it with your partner.</li>
+          <li>Completed strips are saved in this browser’s Vault and stay until you delete them or clear your browser data. When you’re online, a smaller copy is also stored in the shared database so Partner 1 receives it too.</li>
+          <li>Deleting a strip here removes it from this device only.</li>
           <li>Analytics, if turned on, only counts button actions. Photos and Strip IDs are never sent.</li>
         </ul>
       </aside>
@@ -143,7 +146,7 @@ export default function Vault() {
                     <StatusBadge done={false} />
                     <p className="mt-2 font-display text-xl font-extrabold text-coral">#{w.id}</p>
                     <p className="text-xs text-cream/60">
-                      {w.frames} frames · {timeLeft(w.expiresAt, now)}
+                      {w.frames} frames · {timeLeft(w.expiresAt, now)} to finish
                     </p>
                   </div>
                 </div>
@@ -159,7 +162,7 @@ export default function Vault() {
         </section>
       )}
 
-      {items !== null && live.length === 0 && (
+      {items !== null && done.length === 0 && (
         <div className="rounded-3xl border border-dashed border-cream/20 p-10 text-center animate-fade-up">
           <p className="text-5xl">🗃️</p>
           <p className="mt-3 font-display text-xl font-extrabold">No completed strips yet</p>
@@ -183,33 +186,25 @@ export default function Vault() {
         </div>
       )}
 
-      {live.length > 0 && (
+      {done.length > 0 && (
         <section>
           <h2 className="mb-3 font-display text-xl font-extrabold">Completed</h2>
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {live.map((i) => (
+            {done.map((i) => (
               <article key={i.key} className="rounded-3xl border border-cream/10 bg-plum-soft p-4 animate-fade-up">
                 <div className="grid h-64 place-items-center overflow-hidden rounded-2xl bg-plum">
                   {thumbs[i.key] && <img src={thumbs[i.key]} alt={`Strip ${i.id}`} className="h-full object-contain" />}
                 </div>
-                <div className="mt-3 flex items-start justify-between gap-2">
-                  <div>
-                    <p className="font-display text-xl font-extrabold text-coral">#{i.id}</p>
-                    <p className="text-xs text-cream/60">
-                      {i.frames} frames · {new Date(i.createdAt).toLocaleDateString()}
-                      {i.role === "sample" && " · sample"}
-                    </p>
-                  </div>
-                  <span
-                    className={`rounded-full border px-3 py-1 text-xs font-bold ${
-                      i.expiresAt - now < 6 * 3600 * 1000 ? "border-coral text-coral" : "border-frost/50 text-frost"
-                    }`}
-                  >
-                    {timeLeft(i.expiresAt, now)}
-                  </span>
-                </div>
                 <div className="mt-3">
+                  <p className="font-display text-xl font-extrabold text-coral">#{i.id}</p>
+                  <p className="text-xs text-cream/60">
+                    {i.frames} frames · {new Date(i.createdAt).toLocaleDateString()}
+                    {roleText(i.role) && ` · ${roleText(i.role)}`}
+                  </p>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <StatusBadge done />
+                  <span className="text-xs text-cream/50">Kept until you delete it</span>
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Pill

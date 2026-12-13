@@ -1,12 +1,5 @@
 import { cloudEnabled, fetchStatus, fetchCompleted } from "./stripStorage.js";
-import {
-  RETENTION_MS,
-  listWaiting,
-  untrackWaiting,
-  saveCompleted,
-  blobFromDataUrl,
-  thumbFromBlob,
-} from "./vaultStorage.js";
+import { listWaiting, untrackWaiting, saveCompleted, blobFromDataUrl, thumbFromBlob } from "./vaultStorage.js";
 
 // Returns the IDs that were newly completed and saved to this device's Vault.
 export async function syncWaiting() {
@@ -30,7 +23,6 @@ export async function syncWaiting() {
       const c = res.completed;
       const [stripBlob, storyBlob] = await Promise.all([blobFromDataUrl(c.strip), blobFromDataUrl(c.story)]);
       const thumbBlob = await thumbFromBlob(stripBlob);
-      const at = Date.parse(res.completed_at) || Date.now();
       await saveCompleted({
         id: w.id,
         frames: c.frames || w.frames,
@@ -39,8 +31,7 @@ export async function syncWaiting() {
         storyBlob,
         thumbBlob,
         role: "p1",
-        createdAt: at,
-        expiresAt: at + RETENTION_MS,
+        createdAt: Date.parse(res.completed_at) || Date.now(),
       });
       done.push(w.id);
     } catch (e) {

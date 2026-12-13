@@ -1,6 +1,6 @@
 import { getTheme } from "../data/stripThemes.js";
 
-export const L = { cellW: 480, cellH: 600, gap: 16, M: 56, T: 56, bandB: 36, foot: 190, nordic: 56 };
+export const L = { cellW: 480, cellH: 600, gap: 16, M: 56, T: 56, bandB: 36, foot: 214, nordic: 56 };
 export const STICKER_SIZE = 0.3; // fraction of one half's width at scale 1 (matches StickerLayer)
 
 const SERIF = '"Fraunces", Georgia, serif';
@@ -544,7 +544,17 @@ export async function renderStripCanvas({ design, left, right, id = "", scale = 
     ctx.fillStyle = rgba(th.ink, 0.7);
     ctx.fillText(meta, midX, ft + 150);
   }
-  if (ex.postmark) postmark(ctx, g.W - L.M - 80, ft + 96, 60, th.ink, date);
+    if (ex.postmark) postmark(ctx, g.W - L.M - 80, ft + 96, 60, th.ink, date);
+
+  // HalfFrame stamp (subtle)
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = rgba(th.ink, 0.5);
+  if ("letterSpacing" in ctx) ctx.letterSpacing = "3px";
+  ctx.font = `800 15px ${SERIF}`;
+  ctx.fillText("HALFFRAME  ·  @halfframe.app", g.W / 2, ft + 204);
+  ctx.restore();
 
   // ticket punch-outs (real transparency)
   if (ex.ticket) {
@@ -609,7 +619,7 @@ export async function renderStory({ strip, design, id = "" }) {
   if ("letterSpacing" in ctx) ctx.letterSpacing = "8px";
   ctx.fillStyle = border;
   ctx.font = `800 40px ${SERIF}`;
-  ctx.fillText("WINTER BREAK", W / 2, 190);
+  ctx.fillText("HALFFRAME", W / 2, 190);
   if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
   const sub = [design.city1, design.city2].filter(Boolean).join("  ↔  ") || design.caption;
   if (sub) {
@@ -635,7 +645,7 @@ export async function renderStory({ strip, design, id = "" }) {
   if (id) ctx.fillText(`#${id}`, W / 2, 1740);
   ctx.fillStyle = rgba(th.ink, 0.6);
   ctx.font = `600 28px ${SERIF}`;
-  ctx.fillText("made at FrostedBooth ❄", W / 2, 1795);
+  ctx.fillText("made with HalfFrame · @halfframe.app", W / 2, 1795);
   return c;
 }
 

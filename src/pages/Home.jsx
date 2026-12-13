@@ -2,21 +2,11 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ID_RE, normalizeId, sanitizeTyping } from "../utils/stripId.js";
 
-// Edit this to your first day back on campus (YYYY-MM-DD)
-const RETURN_DATE = "2027-01-10";
-
 const drops = [
   { emoji: "🧣", title: "Matching Scarf Frames", note: "Cozy knit borders for your strip" },
   { emoji: "✨", title: "Snow-Globe Filter", note: "Falling flakes over every shot" },
   { emoji: "💌", title: "Mystery Couple Prompts", note: "Surprise poses to try together" },
 ];
-
-function campusPill() {
-  const days = Math.ceil((new Date(`${RETURN_DATE}T00:00:00`) - new Date()) / 86400000);
-  if (days > 1) return `❄ ${days} days until you're back on campus`;
-  if (days === 1) return "❄ 1 day until you're back on campus";
-  return "❄ Back on campus. Keep the strip going";
-}
 
 export default function Home() {
   const [stripId, setStripId] = useState("");
@@ -26,24 +16,27 @@ export default function Home() {
   const goComplete = (e) => {
     e.preventDefault();
     const id = normalizeId(stripId);
-    if (!ID_RE.test(id)) return setErr("Strip IDs look like WNTR-K7M2QX");
-    navigate(`/complete?id=${encodeURIComponent(id)}`);
+    if (!ID_RE.test(id)) return setErr("Strip IDs look like HALF-K7M2QX");
+    navigate(`/complete?join=${encodeURIComponent(id)}`);
   };
 
   return (
     <main className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
       <section className="py-14 text-center animate-fade-up sm:py-20">
-        <span className="inline-flex items-center rounded-full border border-frost/30 bg-frost/10 px-3 py-1 text-xs font-bold text-frost">
-          {campusPill()}
+        <span className="inline-flex items-center gap-2 rounded-full border border-frost/30 bg-frost/10 px-3 py-1 text-xs font-bold text-frost">
+          <span
+            aria-hidden="true"
+            className="inline-block h-3.5 w-3.5 rounded-[4px] border-2 border-frost"
+            style={{ background: "linear-gradient(90deg, #6CE5E8 50%, transparent 50%)" }}
+          />
+          Two phones · two halves · one frame
         </span>
-        <p className="mt-5 text-sm font-bold uppercase tracking-[0.25em] text-cream/60">
-          Winter Break Couples Photobooth
-        </p>
+        <p className="mt-5 text-sm font-bold uppercase tracking-[0.25em] text-cream/60">Photo Booth for Two</p>
         <h1 className="mx-auto mt-3 max-w-3xl font-display text-5xl font-extrabold leading-[1.05] sm:text-6xl">
-          Two halves. <span className="text-coral">One</span> strip.
+          Your half <span className="text-coral">now</span>. Their half <span className="text-frost">later</span>.
         </h1>
         <p className="mx-auto mt-5 max-w-xl text-lg text-cream/70">
-          Shoot your half anywhere, send your partner a link, and let them finish the picture.
+          Shoot your half anywhere, send a link, and let your person finish the frame.
         </p>
       </section>
 
@@ -63,7 +56,7 @@ export default function Home() {
           <span className="text-xs font-bold uppercase tracking-widest text-coral">Step 1</span>
           <h2 className="mt-1 font-display text-2xl font-extrabold">Start Left Half (Partner 1)</h2>
           <p className="mt-2 text-cream/70">
-            Strike your pose on the left. You'll get a Strip ID and a link to send Partner 2.
+            Strike your pose on the left. You’ll get a Strip ID and a message ready to send Partner 2.
           </p>
           <Link to="/start" className="shutter-btn mt-6 inline-flex min-h-11 items-center self-start px-6 py-3 font-bold">
             Start shooting →
@@ -94,7 +87,7 @@ export default function Home() {
                 setStripId(sanitizeTyping(e.target.value));
                 setErr("");
               }}
-              placeholder="WNTR-K7M2QX"
+              placeholder="HALF-K7M2QX"
               aria-label="Strip ID"
               autoCapitalize="characters"
               autoComplete="off"
@@ -114,16 +107,28 @@ export default function Home() {
 
       <section className="mt-20">
         <div className="mb-6 flex items-end justify-between gap-3">
-          <h2 className="font-display text-3xl font-extrabold">Crazy Winter Drops</h2>
+          <h2 className="font-display text-3xl font-extrabold">Presets &amp; Drops</h2>
           <Link
             to="/drops"
             className="rounded-full border border-coral/60 px-3 py-1 text-xs font-bold uppercase tracking-widest text-coral transition hover:bg-coral hover:text-plum"
           >
-            Coming Soon →
+            See what’s next →
           </Link>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Link
+            to="/start?theme=winter-sweater"
+            className="photo-strip is-new relative block transition hover:-translate-y-0.5"
+          >
+            <div className="flex h-32 items-center justify-center rounded-md bg-plum text-5xl">❄️</div>
+            <h3 className="mt-4 font-display text-lg font-extrabold">Winter Sweater preset</h3>
+            <p className="mt-1 text-sm text-plum/70">Cranberry, snow and Nordic trim. Ready now.</p>
+            <span className="absolute right-4 top-4 rounded-full bg-frost px-2 py-0.5 text-[10px] font-bold uppercase text-plum">
+              Live
+            </span>
+          </Link>
+
           {drops.map((d, i) => (
             <div
               key={d.title}

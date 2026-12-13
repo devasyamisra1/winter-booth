@@ -5,7 +5,7 @@ export default function StatusBadge({ done }) {
         done ? "bg-frost text-plum" : "border border-coral/50 bg-coral/10 text-coral"
       }`}
     >
-      {done ? "✓ Completed & Saved in Vault" : "⏳ Waiting for Partner 2"}
+      {done ? "✓ Completed" : "⏳ Waiting for Partner 2"}
     </span>
   );
 }
